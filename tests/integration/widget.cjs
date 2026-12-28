@@ -111,6 +111,17 @@ async function checkPageSwipes(ctx, state, companion, errors) {
   await drag('#sheetTitle',-200);
   await drag('#close');
   await page.locator('#sheet').waitFor({state:'hidden'});
+  // Editing the image must not turn the page, even on a long horizontal drag.
+  await drag('#settings');
+  await page.locator('#appearanceSettings').waitFor();
+  await drag('#appearanceSettings');
+  const crop = page.locator('#cropBox');
+  await crop.waitFor();
+  const before = await crop.boundingBox();
+  await drag('#cropBox',-160);
+  assert.ok((await crop.boundingBox()).x < before.x);
+  await page.locator('#cancelBackground').click();
+  await page.locator('#sheet').waitFor({state:'hidden'});
   // Earlier companions only understand previous and next page commands.
   await sent('/page/previous','.banner',200);
   await drag('.banner',-200); // Cooldown.
@@ -167,6 +178,245 @@ async function checkPageSwipes(ctx, state, companion, errors) {
   assert.ok(actions.every(r=>r.method==='POST' && r.headers['x-voice-key']===pairing && !r.body && r.url===bridge+r.path));
   assert.deepEqual(errors,[]);
   console.log('PASS paired EDGE background swipe directions, legacy page commands, idle, controls, cooldown, dialogs, roster scrolling and preview isolation');
+}
+async function checkBackground(ctx, errors) {
+  const page=await ctx.newPage();
+  page.setDefaultTimeout(4000);
+  page.on('pageerror',err=>errors.push(err.message));
+  const el=selector=>page.locator(selector);
+  const open=async()=>{
+    await el('#settings').click();
+    await el('#appearanceSettings').click();
+    await el('#cropBox').waitFor();
+  };
+  const native=(id,path='assets/race.png')=>page.evaluate(({id,path})=>{
+    window.uniqueId=id;
+    window.iCUE={isPreview:false};
+    window.backgroundImage={pathToAsset:path};
+    window.icueEvents.onDataUpdated();
+  },{id,path});
+  async function checkFrame(target) {
+    // Both the displayed source and its selected area may be fractional pixels.
+    await page.waitForFunction(selector=>{
+      const img=document.querySelector('#cropPhoto').getBoundingClientRect();
+      const box=document.querySelector('#cropBox').getBoundingClientRect();
+      const view=document.querySelector(selector).getBoundingClientRect();
+      return box.width>0 && box.height>0 && box.left>=img.left-1 && box.top>=img.top-1 &&
+        box.right<=img.right+1 && box.bottom<=img.bottom+1 &&
+        Math.abs(box.width-box.height*view.width/view.height)<1;
+    },target);
+  }
+  await page.goto(url);
+  await open();
+  assert.equal(await el('#panelBackground').getAttribute('aria-pressed'),'true');
+  // A portrait upload exercises the opposite crop axis to the wide bundled art.
+  const png=await page.evaluate(()=>{
+    const canvas=document.createElement('canvas');
+    canvas.width=300; canvas.height=1200;
+    return canvas.toDataURL().split(',')[1];
+  });
+  await el('#backgroundFile').setInputFiles({name:'portrait.png',mimeType:'image/png',buffer:Buffer.from(png,'base64')});
+  await page.waitForFunction(()=>{const r=document.querySelector('#cropPhoto').getBoundingClientRect();return r.height>3*r.width;});
+  await checkFrame('.banner');
+  // A corner drag should halve both dimensions while keeping the far corner fixed.
+  const start=await el('#cropBox').boundingBox();
+  await page.mouse.move(start.x+2,start.y+2);
+  await page.mouse.down();
+  await page.mouse.move(start.x+2+start.width/2,start.y+2+start.height/2,{steps:5});
+  await page.mouse.up();
+  await checkFrame('.banner');
+  const end=await el('#cropBox').boundingBox();
+  assert.ok(Math.abs(end.width-start.width/2)<1 && Math.abs(end.height-start.height/2)<1);
+  assert.ok(Math.abs(end.x+end.width-start.x-start.width)<1 && Math.abs(end.y+end.height-start.y-start.height)<1);
+  // An undecodable replacement must leave the previous image and crop intact.
+  const portrait=await el('#backgroundArt').getAttribute('src');
+  const zoom=await el('#backgroundZoom').inputValue();
+  await el('#backgroundFile').setInputFiles({name:'broken.jpg',mimeType:'image/jpeg',buffer:Buffer.from('invalid')});
+  await page.waitForFunction(()=>document.querySelector('#backgroundHint').textContent.includes('PNG or JPEG'));
+  assert.equal(await el('#backgroundArt').getAttribute('src'),portrait);
+  assert.equal(await el('#backgroundZoom').inputValue(),zoom);
+  assert.ok(await el('#saveBackground').isEnabled());
+  await el('#cancelBackground').click();
+
+  await page.setViewportSize({width:2536,height:696});
+  await native('art-a');
+  await el('.banner #backgroundArt[src$="race.png"]').waitFor();
+  await open();
+  assert.equal(await el('#backgroundFile').isVisible(),false);
+  await el('#backgroundZoom').fill('200');
+  await checkFrame('.banner');
+  await el('#fullBackground').click();
+  await el('#backgroundZoom').fill('150');
+  await el('#backgroundDim').fill('40');
+  await checkFrame('#panel');
+  await el('#saveBackground').click();
+  await el('#panel.fullBackdrop #backgroundArt[src$="race.png"]').waitFor();
+  const style=await el('#backgroundArt').evaluate(img=>({
+    zoom:img.getBoundingClientRect().width/document.querySelector('#panel').clientWidth,
+    opacity:Number(getComputedStyle(img).opacity)
+  }));
+  assert.deepEqual(style,{zoom:1.5,opacity:0.6});
+  assert.equal(await page.evaluate(()=>/race\.png|portrait\.png|blob:|data:image/.test(JSON.stringify(localStorage))),false);
+
+  await page.reload();
+  await native('art-a');
+  await el('#panel.fullBackdrop').waitFor();
+  await open();
+  assert.equal(await el('#backgroundZoom').inputValue(),'150');
+  assert.equal(await el('#backgroundDim').inputValue(),'40');
+  await el('#panelBackground').click();
+  assert.equal(await el('#backgroundZoom').inputValue(),'200');
+  await page.setViewportSize({width:696,height:840});
+  await checkFrame('.banner');
+  await el('#backgroundZoom').fill('300');
+  await page.keyboard.press('Escape');
+  await el('#sheet').waitFor({state:'hidden'});
+  await el('#panel.fullBackdrop').waitFor();
+  await open();
+  await el('#panelBackground').click();
+  assert.equal(await el('#backgroundZoom').inputValue(),'200');
+  await el('#close').click();
+  await native('art-b');
+  await el('#panel:not(.fullBackdrop) .banner #backgroundArt').waitFor();
+  await open();
+  await el('#originalBackground').click();
+  await el('#saveBackground').click();
+  await page.reload();
+  await native('art-b');
+  await el('.banner #backgroundArt[src$="dusk.png"]').waitFor();
+  await open();
+  await el('#originalBackground').click();
+  await el('#saveBackground').click();
+  await el('.banner #backgroundArt[src$="race.png"]').waitFor();
+  // The iCUE editor sends all seven fields on every edit, even when the
+  // selected file stays the same. Its own frame always spans the whole slot.
+  await page.setViewportSize({width:2536,height:696});
+  const adjust=changes=>page.evaluate(changes=>{
+    Object.assign(window.backgroundImage,changes);
+    window.icueEvents.onDataUpdated();
+  },changes);
+  await adjust({baseWidth:951,baseHeight:261,positionX:-100,positionY:-50,angle:180,scale:.75});
+  await open();
+  await el('#fullBackground').click();
+  await el('#saveBackground').click();
+  const actual=async()=>el('#backgroundArt').evaluate(img=>{
+    const r=img.getBoundingClientRect();
+    return {x:r.left+r.width/2,y:r.top+r.height/2,w:r.width,h:r.height,
+      iw:img.naturalWidth,ih:img.naturalHeight,angle:img.style.transform};
+  });
+  const first=await actual(),k=2536/951;
+  assert.match(first.angle,/rotate\(180deg\)/);
+  assert.ok(Math.abs(first.x-(-100+first.iw*.75/2)*k)<1 && Math.abs(first.y-(-50+first.ih*.75/2)*k)<1);
+  await adjust({positionY:-110});
+  const moved=await actual();
+  assert.ok(Math.abs(moved.y-first.y+60*k)<1);
+  await open();await el('#backgroundZoom').fill('300');await el('#saveBackground').click();
+  await adjust({angle:90,scale:1.5,positionX:(951-1.5*first.iw)/2,positionY:(261-1.5*first.ih)/2});
+  const rotated=await actual();
+  assert.ok(Math.abs(rotated.w-first.ih*1.5*k)<1 && Math.abs(rotated.h-first.iw*1.5*k)<1);
+  await open();await checkFrame('#panel');
+  assert.match(await el('#cropSource').evaluate(el=>el.style.transform),/rotate\(90deg\)/);
+  await el('#panelBackground').click();await checkFrame('.banner');
+  await el('#saveBackground').click();
+  await native('art-b','https://evil.invalid/background.png');
+  await el('.banner #backgroundArt[src$="dusk.png"]').waitFor();
+  await page.close();
+  assert.deepEqual(errors,[]);
+  console.log('PASS landscape and full backgrounds, portrait upload, crop bounds, resizing, independent saved views, cancellation and source isolation');
+}
+async function checkVoiceFeed(ctx,errors) {
+  const page=await ctx.newPage();
+  page.on('pageerror',e=>errors.push(e.message));
+  page.setDefaultTimeout(4500);
+  const el=s=>page.locator(s);
+  const press=s=>el(s).click();
+  const guest='555555555555555555', other='666666666666666666';
+  const guilds=[{id:guild,name:'Community'},...Array.from({length:8},(_,i)=>({id:'44555555555555555'+i,name:'Server '+i}))];
+  const room={id:chat,guildId:guild,name:'Squad room',users:[
+    {id:guest,name:'Nico',stream:true},{id:other,name:'<img onerror=bad()>',avatar:'https://evil.invalid/x'}
+  ]};
+  const rooms=[{id:idle,guildId:guild,name:'Lounge',users:[room.users[1]]},room,
+    {id:'777777777777777777',guildId:guild,name:'Empty',users:[]},
+    {id:'888888888888888888',guildId:guilds[1].id,name:'Hidden guild',users:[room.users[0]]}];
+  const requests=[];
+  let channel=null,status='ready',reject=true;
+  await page.route(bridge+'/**',async route=>{
+    const req=route.request(), action=new URL(req.url()).pathname;
+    const headers={'Access-Control-Allow-Origin':'*','Access-Control-Allow-Methods':'GET, POST, OPTIONS',
+      'Access-Control-Allow-Headers':'X-Voice-Key, X-Voice-Servers, X-Voice-Channel','Access-Control-Allow-Private-Network':'true'};
+    if(req.method()==='OPTIONS')return route.fulfill({status:204,headers});
+    const selection=req.headers()['x-voice-servers'];
+    if(action==='/state') {
+      const feed=selection && !channel?{status,guilds,rooms:selection===guild?rooms:[]}:undefined;
+      return route.fulfill({headers,json:{connected:true,channel,canSelectVoice:true,feed}});
+    }
+    const id=req.headers()['x-voice-channel'];
+    requests.push([action,req.method(),id,selection]);
+    if(reject)return route.fulfill({status:409,headers});
+    channel=action==='/join'?{...room,users:[...room.users,{name:'Me',id:'999999999999999999',self:true}]}:null;
+    return route.fulfill({status:204,headers});
+  });
+  await page.addInitScript(k=>{window.iCUE={isPreview:false};window.uniqueId='feed-a';window.pairingCode=k;},pairing);
+  await page.goto(url);
+  await el('#voiceRooms button:text-is("Choose servers")').waitFor();
+  assert.equal(await el('#server').textContent(),'In voice now');
+  assert.ok(await el('#empty').isHidden());
+  await press('#feedServers');
+  const items=el('.serverChoice');
+  for(let i=0;i<8;i++)await items.nth(i).click();
+  assert.ok(await items.nth(8).isDisabled());
+  await press('.serverActions .secondary');
+  await press('#voiceRooms .primary');
+  await items.first().click();
+  await press('.serverActions .primary');
+  await el('.feedDetails').first().waitFor();
+  assert.deepEqual(await el('.feedHeading b').allTextContents(),['Lounge','Squad room']);
+  assert.equal(await el('.feedHeading .live').count(),1);
+  assert.equal(await el('#voiceFeed img').count(),0);
+  await el('.feedDetails').nth(1).click();
+  await press('.feedPerson[aria-label="Star Nico"]');
+  assert.deepEqual(await el('.feedHeading b').allTextContents(),['Squad room','Lounge']);
+  assert.equal(await el('.feedPerson[aria-label="Star Nico"]').getAttribute('aria-pressed'),'true');
+  await press('#starredChannels');
+  assert.deepEqual(await el('.feedHeading b').allTextContents(),['Squad room']);
+  assert.equal(await page.evaluate(()=>/Nico|Community|Squad room/.test(JSON.stringify(localStorage))),false);
+  for(const [width,height] of [[840,344],[840,696],[1688,696],[2536,696],[696,416],[696,840],[696,1688],[696,2536]]) {
+    await page.setViewportSize({width,height});
+    const overflow=await page.evaluate(()=>[...document.querySelectorAll('#voiceFeed,.feedBar,.feedRow,.feedDetails,#voiceRooms,.workspace,#panel,.identity')]
+      .filter(el=>el.scrollWidth>el.clientWidth+2 || (!el.matches('.list') && el.scrollHeight>el.clientHeight+2))
+      .map(el=>el.id||el.className));
+    assert.deepEqual(overflow,[], 'Feed overflow '+width+' × '+height);
+  }
+  await page.setViewportSize({width:2536,height:696});
+  await press('.joinVoice');
+  await el('#notice:visible').waitFor();
+  assert.match(await el('#notice').textContent(),/full or restricted/);
+  assert.equal(requests.length,1);
+  reject=false;
+  await press('.joinVoice');
+  await el('#leaveVoice').waitFor();
+  assert.ok(await el('#voiceFeed').isHidden());
+  assert.equal(await el('#roster .starPerson').count(),2);
+  assert.equal(await el('#roster [aria-label="Star Nico"]').getAttribute('aria-pressed'),'true');
+  await press('#roster [aria-label="Star Nico"]');
+  await press('#leaveVoice');
+  await el('#voiceRooms h3:text-is("No starred people in voice")').waitFor();
+  assert.deepEqual(requests,[['/join','POST',chat,guild],['/join','POST',chat,guild],['/leave','POST',chat,undefined]]);
+  await page.reload();
+  await el('.feedDetails').first().waitFor();
+  assert.equal(await el('#serverCount').textContent(),'1');
+  assert.equal(await el('.feedFace>svg').count(),0);
+  status='partial';
+  await el('.feedWarning').waitFor();
+  status='unavailable';
+  await el('#voiceRooms h3:text-is("Voice activity unavailable")').waitFor();
+  assert.equal(await el('.feedDetails').count(),0);
+  status='ready';
+  await page.evaluate(()=>{window.uniqueId='feed-b';window.icueEvents.onDataUpdated();});
+  await el('#voiceRooms button:text-is("Choose servers")').waitFor();
+  await page.close();
+  assert.deepEqual(errors,[]);
+  console.log('PASS idle feed, server selection, local stars, touch layouts, rejected and successful joins, leave and per-widget isolation');
 }
 async function main(){
   const browser = await chromium.launch({channel:'chrome',headless:true,
@@ -544,6 +794,8 @@ async function main(){
     companion.length=0;
     local=callSample();
     await checkPageSwipes(ctx,local,companion,errors);
+    await checkBackground(ctx,errors);
+    await checkVoiceFeed(ctx,errors);
   } finally { await browser.close(); }
 }
 main().catch(err=>{ console.error(err);process.exitCode=1; });

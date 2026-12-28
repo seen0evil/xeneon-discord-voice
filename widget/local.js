@@ -2,7 +2,9 @@
 window.callLink = (() => {
   const endpoint='http://127.0.0.1:48632/';
   const valid = str => typeof str==='string' && /^[0-9a-f]{20}$/.test(str);
+  const validId = str => typeof str==='string' && /^[1-9]\d{15,19}$/.test(str);
   let key='', generation=0, timer, busy=false, latest='', emit, current=null;
+  let servers=[];
   let onChange=()=>{};
   let pairing=null;
   function cancelPair(notifyTray=true) {
@@ -270,7 +272,35 @@ window.callLink = (() => {
     stopMirror();
     cancelPair();
     ++generation;
-    key=''; clearTimeout(timer); busy=false; current=null; latest=''; emit=null;
+    key=''; clearTimeout(timer); busy=false; current=null; latest=''; emit=null; servers=[];
+  }
+  function setServers(ids) {
+    const selected=Array.isArray(ids)?[...new Set(ids.filter(validId))].slice(0,8):[];
+    if(selected.join()===servers.join()) return;
+    servers=selected;
+    if(!key || busy || current?.channel) return;
+    // Ignore a late reply for the old selection, even when both are empty.
+    clearTimeout(timer); latest=''; poll();
+  }
+  function cleanFeed(feed) {
+    if(!['loading','ready','partial','unavailable'].includes(feed?.status) ||
+       !Array.isArray(feed.guilds) || !Array.isArray(feed.rooms)) {
+      return {status:'unavailable',guilds:[],rooms:[]};
+    }
+    const name=(value,fallback)=>typeof value==='string'&&value.trim()?value.slice(0,100):fallback;
+    const guilds=feed.guilds.slice(0,200).filter(g=>validId(g?.id)).map(g=>({id:g.id,name:name(g.name,'Server')}));
+    const selected=new Set(guilds.filter(g=>servers.includes(g.id)).map(g=>g.id));
+    const rooms=[];
+    if(feed.status!=='unavailable') for(const room of feed.rooms.slice(0,100)) {
+      if(!validId(room?.id) || !selected.has(room.guildId) || !Array.isArray(room.users)) continue;
+      const users=room.users.slice(0,100).filter(u=>validId(u?.id)).map(u=>({
+        id:u.id,name:name(u.name,'Member'),stream:u.stream===true,
+        avatar:typeof u.avatar==='string'&&u.avatar.startsWith('https://cdn.discordapp.com/avatars/'+u.id+'/')?
+          u.avatar.slice(0,256):null
+      }));
+      if(users.length) rooms.push({id:room.id,guildId:room.guildId,name:name(room.name,'Voice channel'),users});
+    }
+    return {status:feed.status,guilds,rooms};
   }
   function clean(data) {
     if(data?.connected!==true) return {connected:false,message:String(data?.message||'Allow the connection in Discord Desktop.').slice(0,180)};
@@ -280,6 +310,7 @@ window.callLink = (() => {
     return {connected:true,mute:!!data.mute,deaf:!!data.deaf,channel:{
       id:String(ch.id||''),name:String(ch.name||'Voice call').slice(0,100),
       users:ch.users.map(u=>({
+        ...(validId(u.id)?{id:u.id}:{}),
         name:String(u.name||'Member').slice(0,100),self:!!u.self,
         mute:!!u.mute,deaf:!!u.deaf,stream:!!u.stream,speaking:!!u.speaking,
         avatar:/^https:\/\/cdn\.discordapp\.com\/(?:avatars|embed\/avatars)\//.test(u.avatar)?u.avatar:null
@@ -296,9 +327,11 @@ window.callLink = (() => {
     const json=JSON.stringify(data);
     if(latest!==json) {latest=json;current=data;onChange(data);}
   }
-  async function hit(path) {
+  async function hit(path,feedRequested=false) {
+    const headers={'X-Voice-Key':key};
+    if(feedRequested) headers['X-Voice-Servers']=servers.join()||'none';
     const res=await fetch(endpoint+path,{method:path==='state'?'GET':'POST',
-      headers:{'X-Voice-Key':key},credentials:'omit',cache:'no-store',redirect:'error',
+      headers,credentials:'omit',cache:'no-store',redirect:'error',
       referrerPolicy:'no-referrer',signal:AbortSignal.timeout(path==='state'?(mirror?2200:3000):8500)});
     if(res.status===401 || res.status===403) return {connected:false,message:'Pairing key rejected. Open Settings to pair again or check your iCUE key.'};
     if(!res.ok) throw new Error('Companion unavailable');
@@ -307,6 +340,10 @@ window.callLink = (() => {
     data.pageSwipes=path==='state'?json.pageSwipes===true:current?.pageSwipes===true;
     data.swipeDirections=path==='state'?json.swipeDirections===true:current?.swipeDirections===true;
     if(data.connected) {
+      data.canSelectVoice=path==='state'?json.canSelectVoice===true:current?.canSelectVoice===true;
+      if(data.canSelectVoice && !data.channel) {
+        data.feed=feedRequested || json.feed ? cleanFeed(json.feed) : {status:'loading',guilds:[],rooms:[]};
+      }
       data.mirror=path==='state'?json.mirror===true:current?.mirror===true;
       data.mirrorArea=data.mirror && (path==='state'?json.mirrorArea===true:current?.mirrorArea===true);
       data.mirrorDetect=data.mirror && (path==='state'?json.mirrorDetect===true:current?.mirrorDetect===true);
@@ -318,8 +355,11 @@ window.callLink = (() => {
   async function poll() {
     const id=generation, ticket=emit={};
     if(!key || busy) return;
+    // Old companions don't allow the new CORS headers. Probe for support
+    // with a regular state request before sending a selection.
+    const feedRequested=current?.canSelectVoice===true && !current.channel;
     try {
-      const data=await hit('state');
+      const data=await hit('state',feedRequested);
       if(id===generation && emit===ticket) publish(data);
     } catch {
       if(id===generation && emit===ticket) {
@@ -330,13 +370,35 @@ window.callLink = (() => {
         } else publish({connected:false,message:'Start Discord Voice on this PC and allow local access in iCUE.'});
       }
     } finally {
-      if(id===generation && emit===ticket) timer=setTimeout(poll,mirror?.stateFailures?350:current?.connected?800:4000);
+      const discover=!feedRequested && current?.canSelectVoice && !current.channel;
+      if(id===generation && emit===ticket) timer=setTimeout(poll,discover?0:mirror?.stateFailures?350:current?.connected?800:4000);
     }
   }
   function start(value,callback) {
-    stop();onChange=callback;
+    const selection=key?[]:servers;
+    stop();servers=selection;onChange=callback;
     if(!valid(value)) return publish({connected:false,message:'Check the 20-character key shown in the companion.'});
     key=value;poll();
+  }
+  async function selectVoice(action,channel) {
+    if(!key || busy || !current?.canSelectVoice || !validId(channel)) return false;
+    const headers={'X-Voice-Key':key,'X-Voice-Channel':channel};
+    if(action==='join') {
+      if(current.channel || !current.feed?.rooms.some(r=>r.id===channel && servers.includes(r.guildId))) return false;
+      headers['X-Voice-Servers']=servers.join();
+    } else if(current.channel?.id!==channel) return false;
+    const id=generation;
+    clearTimeout(timer);emit=null;busy=true;
+    try {
+      const res=await fetch(endpoint+action,{method:'POST',headers,credentials:'omit',cache:'no-store',
+        redirect:'error',referrerPolicy:'no-referrer',signal:AbortSignal.timeout(20000)});
+      return id===generation && res.status===204;
+    } catch {return false;}
+    finally {
+      // A lost response may still mean Discord switched. Re-read once and
+      // never retry an action that joins or disconnects a voice channel.
+      if(id===generation) {busy=false;await poll();}
+    }
   }
   async function send(action) {
     if(!['mute','deafen','share','call'].includes(action) || !key || busy || !current?.channel) return false;
@@ -365,5 +427,6 @@ window.callLink = (() => {
     } catch { /* Never repeat a page change if the reply was lost. */ }
     if(id===generation) return 'Couldn’t turn the page. Check iCUE and Discord Voice.';
   }
-  return Object.freeze({start,stop,send,turnPage,valid,pair,cancelPair,watch,stopMirror,validArea,canBehind,behind});
+  return Object.freeze({start,stop,send,setServers,join:id=>selectVoice('join',id),leave:id=>selectVoice('leave',id),
+    turnPage,valid,pair,cancelPair,watch,stopMirror,validArea,canBehind,behind});
 })();

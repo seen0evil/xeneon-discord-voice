@@ -1,6 +1,8 @@
 # Discord Voice for XENEON EDGE
 
-A Windows companion and an interactive iCUE widget for Discord Desktop. See who's in your current voice channel, mute or deafen yourself, open screen sharing, and watch a Discord video inside the **Streams** panel.
+A Windows companion and an interactive iCUE widget for Discord Desktop. Pick your preferred servers on the EDGE to see occupied channels, star people and join a call. In a call you can mute or deafen yourself, open screen sharing and watch a Discord video inside **Streams**.
+
+[Download the latest Windows x64 release](https://github.com/seen0evil/xeneon-discord-voice/releases/latest). Extract the **Discord-Voice** ZIP, run **Discord Voice.exe** and select **Open iCUE widget**. Update both components together to use the voice activity feed.
 
 [Setup and controls](docs/Setup.md) · [中文快速上手](docs/QuickStart.zh-CN.md) · [Development and tests](docs/Development.md) · [Version tags](https://github.com/seen0evil/xeneon-discord-voice/tags)
 
@@ -12,7 +14,7 @@ Using the XL layout on a second EDGE page? [Set up page swipes](docs/Setup.md#sw
 
 1. Start watching in Discord Desktop. Click **Pop Out** and turn off **Stay On Top**.
 2. Tap **Watch stream** on the EDGE. The companion checks for one detached player and tries to position it behind iCUE. A saved crop for this channel takes priority. Choose **Options → Forget area** to return to automatic selection.
-3. Tap the video to expand it, then **Stop** to end the mirror. Leave the pop-out open and playing in the background. Minimizing the video window can pause playback.
+3. Tap the video to expand it, or double-tap to fill the widget and hide the controls. Tap once to bring them back. Use **Stop** to end the mirror. Leave the pop-out open and playing in the background. Minimizing the video window can pause playback.
 
 The local preview targets up to 960 × 540 at 30 FPS. **Options → Dim video** adjusts brightness on the widget only. If automatic detection misses a window, **Options** also provides a manual picker and focused-player detection.
 

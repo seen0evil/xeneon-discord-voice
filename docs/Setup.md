@@ -1,6 +1,16 @@
 # Discord Voice for XENEON EDGE
 
-**0.7.4 · Windows x64 · iCUE 5.54 or later**  ·  [中文快速上手](QuickStart.zh-CN.md)
+**0.8.0 · Windows x64 · iCUE 5.54 or later**  ·  [中文快速上手](QuickStart.zh-CN.md)
+
+## In voice now
+
+Update both the Windows companion and the widget. In **Follow my call**, the EDGE shows **In voice now** whenever you’re connected to Discord Desktop and outside a call.
+
+1. Tap **Choose servers**, select up to eight servers, then **Save**. Use **Servers** to change the selection. Each widget has its own preferences.
+2. **All channels** lists occupied voice channels that Discord reports for those servers. Tap a row to see its members. Tap a person to star them, or use the star beside a member during a call. **Starred** shows channels containing a starred person.
+3. Tap **Join** to connect through Discord Desktop. Tap **Leave call** to disconnect and return to the feed. Opening a row or saving a server selection never joins a call.
+
+The feed reads the server list through the paired companion. It checks channel rosters for selected servers while idle. Local preferences contain server and starred member IDs. Membership lists stay in memory. Starred people are your selections, independent of your Discord friends list.
 
 ## Swipe between EDGE pages
 
@@ -14,7 +24,20 @@ In **Follow my call**, drag your finger **right** across the landscape to go bac
 
 **If the animation doesn’t work**, check that Windows sees one XENEON EDGE as an extended secondary display at 2560 × 720 in landscape orientation, with no rotation. Use iCUE 5 in its default Program Files location and keep its full-screen dashboard unobstructed. If the companion cannot send the gesture, it skips the page change. You can select **Keyboard shortcuts** manually.
 
+## Customize the background
+
+Import the updated widget in iCUE to customize the EDGE. In the standalone browser preview, image selections last only for the current session.
+
+1. In iCUE, open the widget properties and choose a local PNG or JPEG under **Appearance → Background image**. Drag, zoom and rotate in **Image Settings**. Its rectangle matches the full widget. The narrower landscape panel shows the center of that crop.
+2. On the EDGE, tap the widget’s **Settings** gear, then **Appearance**. Choose **Landscape panel** (default) for the scenery alone or **Full backdrop** for the whole widget. Each layout remembers its own crop.
+3. Drag the frame to move it. Drag a corner or adjust **Zoom** to resize it. The frame keeps the layout’s proportions. **Reset crop** returns to the iCUE framing. Changing the crop or rotation in iCUE sets a new starting point for both layouts. **Use original landscape** brings back the bundled image.
+4. Adjust **Image dimming**, then tap **Save** to apply or **Cancel** to discard your edits. Stream brightness and page swipe directions stay unchanged.
+
 ## Watch with one tap
+
+Tap a playing video to expand it. Double-tap to fill the widget without controls, then tap once to reveal them. **XL** uses the largest iCUE slot. Smaller widgets stay inside their slots.
+
+When Discord reports the last remote stream has ended, the companion waits eight seconds for it to return before stopping the preview and releasing a parked window. If Discord omits the stream status or another broadcast continues, use **Stop** when you finish watching.
 
 1. Start watching a stream in Discord Desktop on your PC. Click **Pop Out**, unpin **Stay On Top** and leave the pop-out in a normal window. Keep the main Discord window open for detection. [Discord’s Go Live guide](https://support.discord.com/hc/en-us/articles/360040816151-Go-Live-and-Screen-Share)
 2. Tap **Watch stream** or a stream tile on the EDGE. The companion looks for one detached Discord video, places the pop-out behind iCUE when possible, and shows the video area inside **Streams**. The picker opens if the companion cannot identify a single eligible player.
@@ -31,7 +54,7 @@ In **Follow my call**, drag your finger **right** across the landscape to go bac
 
 1. Between calls, uncheck **Start with Windows** in the old app if enabled, then exit Discord Voice from its tray menu. Check your mic after switching versions because Discord may restore earlier audio settings.
 2. Extract the new folder and keep **Companion** beside **Discord Voice.exe**. Open the new app. It reuses your application ID and pairing key. Turn **Start with Windows** back on if desired.
-3. The 0.7.4 companion corrects swipe direction for widgets 0.7.1 through 0.7.3 automatically. If you see a reversed page label on an older widget, import the updated widget to correct the label too. For older widgets, select **Open iCUE widget** to import **Discord-Voice.icuewidget**. If the widget opens in Demo, tap the gear and choose **View call** or **Pair with PC**. Approve a pairing request only when the six digits match.
+3. Select **Open iCUE widget** to import the matching **Discord-Voice.icuewidget** over your existing version. Keep the widgets already on your pages. If a widget opens in Demo, tap the gear and choose **View call** or **Pair with PC**. Approve a pairing request only when the six digits match.
 
 ## Video settings and alternatives
 
@@ -68,7 +91,7 @@ If you already see your call, skip this section. A new direct connection require
 - **Start with Windows** is optional. It creates a sign-in entry for the current account. Uncheck it before moving or removing this folder. Close the app to hide it in the tray. Click the waveform icon to reopen it, or right-click to exit.
 - **Waiting for Discord** means the app is looking for Discord Desktop. It retries temporary disconnects automatically. Choose **Reconnect** for a fresh authorization request. If authorization fails, check the application ID, first redirect and tester eligibility. [RPC authorization](https://docs.discord.com/developers/topics/rpc#authorize)
 - **Reset pairing** invalidates previously paired widgets. Use **Forget this PC** on the widget before pairing again and clear any old manual key in iCUE. The app stores the application ID, pairing key and setup status in %LOCALAPPDATA%\DiscordVoiceEdge\pairing.json. Your approved widget stores its private key for that instance. Discord access tokens and member lists remain in memory. You can revoke access in Discord under **User Settings → Authorized Apps**.
-- Frames go through an authenticated connection on **127.0.0.1:48632**, with a fresh ID per viewing session. Only one widget can own the preview at a time. The app does not upload the captured picture or open a port on your network. The Windows builds are unsigned. Source code is included in the ZIP.
+- Frames go through an authenticated connection on **127.0.0.1:48632**, with a fresh ID per viewing session. Only one widget can own the preview at a time. The app does not upload the captured picture or open a port on your network. The Windows builds are unsigned. GitHub provides separate [source archives for each release](https://github.com/seen0evil/xeneon-discord-voice/releases).
 
 ## Other modes
 

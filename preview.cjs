@@ -5,10 +5,11 @@ function encoded(path) {
   const type=path.endsWith('.woff2')?'font/woff2':'image/png';
   return 'data:'+type+';base64,'+fs.readFileSync('widget/'+path).toString('base64');
 }
-const css=read('voice.css').replaceAll('url("assets/dusk.png")','var(--dusk)').replaceAll('url("assets/race.png")','none')
+const css=read('voice.css').replaceAll('url("assets/dusk.png")','none').replaceAll('url("assets/race.png")','none')
   .replace(/url\("(assets\/[^"]+\.woff2)"\)/g,(_,f)=>'url("'+encoded(f)+'")')+
-  '\n:root{--dusk:url("'+encoded('assets/dusk.png')+'")}\n#streamList .watching,.streamCard.sampleVideo{background:linear-gradient(to top,#09091cf5 0%,transparent 41%),linear-gradient(#0f0f241c,#0f0f241c),url("'+encoded('assets/race.png')+'") center/cover}\n';
+  '\n#roster .watching,#streamList .watching,.streamCard.sampleVideo{background:linear-gradient(to top,#09091cf5 0%,transparent 41%),linear-gradient(#0f0f241c,#0f0f241c),url("'+encoded('assets/race.png')+'") center/cover}\n';
 const inner=read('index.html').replace(/<link rel="icon".*?\/>/,'')
+  .replace('src="assets/dusk.png"',()=>'src="'+encoded('assets/dusk.png')+'"')
   .replace(/<link rel="stylesheet".*?\/>/,()=>'<style>'+css+'</style>')
   .replace(/<script src="(.*?\.js)"><\/script>/g,(_,f)=>'<script>'+read(f)+'</script>')
   .replace('<title>tr(\'Discord Voice\')</title>','<title>Discord Voice</title>');

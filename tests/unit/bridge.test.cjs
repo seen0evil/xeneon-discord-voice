@@ -93,13 +93,15 @@ test('preflight, origin, host, pairing, method and exact routes', async t => {
   assert.equal(pre.headers['access-control-allow-private-network'], 'true');
   assert.match(pre.headers['access-control-allow-headers'], /X-Voice-Key/i);
   assert.match(pre.headers['access-control-allow-headers'], /X-Voice-Request/i);
+  assert.match(pre.headers['access-control-allow-headers'], /X-Voice-Servers/i);
+  assert.match(pre.headers['access-control-allow-headers'], /X-Voice-Channel/i);
   assert.equal(pre.headers['access-control-allow-credentials'], undefined);
   assert.equal((await send('/state', 'GET', { Host: 'external.example', 'X-Voice-Key': key })).code, 403);
   assert.match(pre.headers['access-control-allow-headers'], /X-Mirror-Id/i);
   assert.match(pre.headers['access-control-allow-headers'], /X-Mirror-Area/i);
   assert.match(pre.headers['access-control-allow-headers'], /X-Mirror-Mode/i);
   assert.match(pre.headers['access-control-allow-headers'], /X-Mirror-Wait/i);
-  for (const route of ['/state','/mute','/deafen','/call','/share','/watch','/watch/stop','/watch/behind','/frame','/page/previous','/page/next','/swipe/right','/swipe/left']) {
+  for (const route of ['/state','/join','/leave','/mute','/deafen','/call','/share','/watch','/watch/stop','/watch/behind','/frame','/page/previous','/page/next','/swipe/right','/swipe/left']) {
     const method = route === '/state' || route === '/frame' ? 'GET' : 'POST';
     const a = await send(route, method, { Cookie: 'key=' + key });
     assert.equal(a.code, 401);
@@ -110,6 +112,97 @@ test('preflight, origin, host, pairing, method and exact routes', async t => {
   assert.equal((await send('/share?cmd=ignored', 'POST')).code, 404);
   assert.equal((await send('/call/other', 'POST')).code, 404);
   assert.equal(launches.length, 0);
+});
+
+const guildId='123456789012345678', otherGuild='223456789012345678', roomId='323456789012345678';
+const userId='423456789012345678';
+const selectedHeaders={'X-Voice-Key':key,'X-Voice-Servers':guildId,Origin:'null'};
+const joinHeaders={...selectedHeaders,'X-Voice-Channel':roomId};
+const leaveHeaders={'X-Voice-Key':key,'X-Voice-Channel':roomId};
+function activitySession(onUpdate) {
+  const user={id:userId,name:'Nico',stream:true,streamKnown:true,avatar:'https://example.invalid/private',secret:'secret'};
+  const room={id:roomId,guildId,name:'Lounge',users:[user],info:'secret'};
+  const feedData={status:'ready',guilds:[{id:guildId,name:'Team',extra:'secret'},{id:otherGuild,name:'Club'}],
+    rooms:[room,{...room,id:'523456789012345678',users:[]},{...room,guildId:otherGuild,name:'Unselected'}]};
+  onUpdate({channel:null});
+  return {
+    calls:[], feed(ids) {this.calls.push(ids);return feedData;},
+    async join(id) {this.calls.push(['join',id]);onUpdate({channel:room});},
+    async leave(id) {this.calls.push(['leave',id]);onUpdate({channel:null});},
+    close() {}
+  };
+}
+test('only opted-in local idle clients see their selected occupied voice rooms',async t=>{
+  let session;
+  const {send,events}=await fake(t,({onUpdate})=>session=activitySession(onUpdate));
+  const legacy=(await send('/state')).body;
+  assert.equal(legacy.canSelectVoice,true);
+  assert.equal(legacy.feed,undefined);
+  assert.equal((await send('/state','GET',{...selectedHeaders,Origin:'https://example.invalid'})).code,403);
+  assert.equal((await send('/state','GET',{'X-Voice-Servers':guildId})).code,401);
+  for (const value of ['','*',guildId+','+guildId,'0',Array.from({length:9},(_,i)=>String(i+1)+guildId).join(',')]) {
+    assert.equal((await send('/state','GET',{...selectedHeaders,'X-Voice-Servers':value})).code,400);
+  }
+  assert.equal(session.calls.length,0);
+  const list=(await send('/state','GET',{...selectedHeaders,'X-Voice-Servers':'none'})).body.feed;
+  assert.equal(list.guilds.length,2);
+  assert.deepEqual(list.rooms,[]);
+  const {body}=await send('/state','GET',selectedHeaders);
+  assert.equal(body.feed.status,'ready');
+  assert.deepEqual(body.feed.rooms,[{id:roomId,guildId,name:'Lounge',users:[{id:userId,name:'Nico',avatar:null,stream:true}]}]);
+  assert.doesNotMatch(JSON.stringify(body),/secret|Unselected|private/);
+  assert.deepEqual(session.calls,[[],[guildId]]);
+  session.feed=()=>{throw Error('secret');};
+  const bad=(await send('/state','GET',selectedHeaders)).body;
+  assert.deepEqual(bad.feed,{status:'unavailable',guilds:[],rooms:[]});
+  assert.equal(bad.connected,true);
+  events.onError(new Error('secret'));
+  assert.equal((await send('/state','GET',selectedHeaders)).body.feed,undefined);
+  assert.equal((await send('/join','POST',joinHeaders)).code,503);
+});
+
+test('join and leave accept only empty local commands matching the offered or active voice room',async t=>{
+  let session;
+  const {send}=await fake(t,({onUpdate})=>session=activitySession(onUpdate));
+  for(const [route,headers] of [['/join',joinHeaders],['/leave',leaveHeaders]]) {
+    assert.equal((await send(route,'POST',{...headers,Origin:'https://example.invalid'})).code,403);
+    assert.equal((await send(route,'POST',{...headers,'X-Voice-Channel':'123'})).code,400);
+    assert.equal((await send(route,'POST',headers,'body')).code,400);
+    assert.equal((await send(route+'?id='+roomId,'POST',headers)).code,404);
+  }
+  assert.equal((await send('/leave','POST',leaveHeaders)).code,409);
+  assert.equal((await send('/join','POST',leaveHeaders)).code,400);
+  assert.equal((await send('/join','POST',{...joinHeaders,'X-Voice-Channel':userId})).code,409);
+  assert.equal((await send('/join','POST',joinHeaders)).code,204);
+  const active=(await send('/state','GET',selectedHeaders)).body;
+  assert.equal(active.channel.users[0].id,userId);
+  assert.equal(active.channel.users[0].streamKnown,undefined);
+  assert.equal(active.canSelectVoice,true);
+  assert.equal(active.feed,undefined);
+  assert.equal((await send('/join','POST',joinHeaders)).code,409);
+  assert.equal((await send('/leave','POST',{...leaveHeaders,'X-Voice-Channel':userId})).code,409);
+  assert.equal((await send('/leave','POST',leaveHeaders)).code,204);
+  assert.deepEqual(session.calls,[[guildId],[guildId],['join',roomId],['leave',roomId]]);
+  assert.equal((await send('/state','GET',selectedHeaders)).body.feed.rooms.length,1);
+});
+
+test('a voice action cannot overlap, silently succeed on a stale call, or leak a Discord error',async t=>{
+  let session,resolve,started;
+  const entered=new Promise(f=>{started=f;});
+  const waiting=new Promise(f=>{resolve=f;});
+  const {send,events}=await fake(t,({onUpdate})=>session=activitySession(onUpdate));
+  session.join=async()=>{started();await waiting;};
+  const pending=send('/join','POST',joinHeaders);
+  await entered;
+  try {assert.equal((await send('/join','POST',joinHeaders)).code,409);}
+  finally {resolve();}
+  assert.equal((await pending).code,409);
+  session.join=async()=>{throw Error('private');};
+  const rejection=await send('/join','POST',joinHeaders);
+  assert.equal(rejection.code,409);
+  assert.equal(rejection.body,null);
+  session.join=async()=>{events.onError(new Error('private'));};
+  assert.equal((await send('/join','POST',joinHeaders)).code,503);
 });
 
 test('only voice display fields are returned, toggles reflect RPC changes', async t => {
@@ -458,6 +551,49 @@ async function captureTest(t) {
     frame: (id=first)=>app.send('/frame','GET',mirrorHeaders(id)),
     stop: (id=first)=>app.send('/watch/stop','POST',mirrorHeaders(id))};
 }
+test('stream end waits for the last remote stream and a grace period before restoring a parked pop-out',async t=>{
+  const a=await captureTest(t);
+  const publish=(...users)=>{
+    a.state.channel.users=[a.state.channel.users[0],...users];
+    a.events.onUpdate(a.state);
+  };
+  const one={id:'1',stream:true}, two={id:'2',stream:true};
+  publish(one,two);
+  await a.area();
+  const source=a.opened[0];
+  source.stdout.write(packet(1));
+  assert.equal((await a.frame()).code,200);
+  publish(two);
+  await a.time.tick(8100);
+  assert.equal((await a.frame()).code,204);
+  publish({...two,stream:false,streamKnown:false});
+  await a.time.tick(8100);
+  assert.equal((await a.frame()).code,204);
+  publish();
+  await a.time.tick(7999);
+  publish(two);
+  await a.time.tick(20);
+  assert.equal((await a.frame()).code,204);
+  publish({...two,stream:false,streamKnown:true});
+  await a.time.tick(7000);
+  publish({...two,stream:false,streamKnown:true});
+  assert.equal(source.stdin.writableEnded,false);
+  await a.time.tick(1000);
+  assert.equal(source.stdin.writableEnded,true);
+  assert.equal(source.killed,false);
+  const stopped=await a.frame();
+  assert.equal(stopped.code,410);
+  assert.match(stopped.body.error,/stream ended/);
+});
+test('a missing stream signal never stops a preview on its own',async t=>{
+  const a=await captureTest(t);
+  await a.watch();
+  a.opened[0].stdout.write(packet(1));
+  assert.equal((await a.frame()).code,200);
+  a.events.onUpdate(a.state);
+  await a.time.tick(8500);
+  assert.equal((await a.frame()).code,204);
+});
 test('Watch needs a paired, local, unique owner and an active call',async t=>{
   const a=await captureTest(t);
   assert.equal((await a.send('/state')).body.mirror,true);
