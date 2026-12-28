@@ -1,5 +1,5 @@
 // No enumeration, external HWND input, screen source or file output. The only
-// window ever passed to BeginCapture is this process's solid-color test panel.
+// window ever passed to BeginCapture is this process's two-color test panel.
 #define NOMINMAX
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <cstdio>
 #include <cstring>
+#include <set>
 #include <vector>
 
 extern "C" {
@@ -15,6 +16,7 @@ __declspec(dllimport) int __cdecl FrameSize(void*,int*,int*);
 __declspec(dllimport) int __cdecl ReadFrame(void*,void*,int,int,int);
 __declspec(dllimport) void __cdecl EndCapture(void*);
 }
+static int green = 190;
 static LRESULT CALLBACK paint(HWND h,UINT msg,WPARAM w,LPARAM l) {
     if (msg == WM_PAINT) {
         PAINTSTRUCT ps{};
@@ -23,12 +25,12 @@ static LRESULT CALLBACK paint(HWND h,UINT msg,WPARAM w,LPARAM l) {
         GetClientRect(h,&r);
         const int middle = r.right / 2;
         auto blue = CreateSolidBrush(RGB(40,86,210));
-        auto green = CreateSolidBrush(RGB(40,190,106));
-        FillRect(dc,&r,green);
+        auto brush = CreateSolidBrush(RGB(40,green,106));
+        FillRect(dc,&r,brush);
         r.right = middle;
         FillRect(dc,&r,blue);
         DeleteObject(blue);
-        DeleteObject(green);
+        DeleteObject(brush);
         EndPaint(h,&ps);
         return 0;
     }
@@ -42,7 +44,31 @@ static void pump() {
     }
     Sleep(16);
 }
-static int validate(HWND h,void* ctx) {
+// Require changing source pixels, so a frozen last frame cannot pass.
+static bool freshWhileCovered(HWND h, HWND cover, void* ctx, unsigned char* dst,
+                              int stride, int width, int height) {
+    if (!SetWindowPos(h,cover,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE)) return false;
+    RECT source{}, mask{};
+    if (!GetWindowRect(h,&source) || !GetWindowRect(cover,&mask) ||
+        source.left<mask.left || source.top<mask.top ||
+        source.right>mask.right || source.bottom>mask.bottom) return false;
+    std::set<int> colors;
+    const auto pixel = dst+size_t(height/2)*stride+(width*3/4)*4;
+    for (int i=0;i<120;++i) {
+        green = 145+(i*17)%100;
+        RedrawWindow(h,nullptr,nullptr,RDW_INVALIDATE|RDW_UPDATENOW);
+        pump();
+        if (IsIconic(h) || !IsWindowVisible(cover) || GetWindow(h,GW_HWNDPREV)!=cover) return false;
+        const int result = ReadFrame(ctx,dst,stride,width,height);
+        if (result<0) return false;
+        if (result && pixel[1]>pixel[0]+20 && pixel[0]>pixel[2]) {
+            colors.insert(pixel[1]);
+            if (colors.size()>=5) return true;
+        }
+    }
+    return false;
+}
+static int validate(HWND h,HWND cover,void* ctx) {
     int width=0, height=0;
     if (FrameSize(ctx,&width,&height)!=1 || width<16 || height<16 || width>800 || height>800) return 12;
     const int stride = width*4+24;
@@ -71,6 +97,15 @@ static int validate(HWND h,void* ctx) {
     }
     if (!checked) return 17;
     std::printf("Verified synthetic %d x %d opaque BGRX and row padding.\n",width,height);
+    if (!freshWhileCovered(h,cover,ctx,bytes.data(),stride,width,height)) return 21;
+    ShowWindow(h,SW_SHOWMINNOACTIVE);
+    for (int i=0;i<10;++i) {
+        pump();
+        if (!IsIconic(h) || ReadFrame(ctx,bytes.data(),stride,width,height)!=0) return 22;
+    }
+    ShowWindow(h,SW_SHOWNOACTIVATE);
+    if (!freshWhileCovered(h,cover,ctx,bytes.data(),stride,width,height)) return 23;
+    std::puts("Covered playback, pause on minimize and covered recovery passed.");
     SetWindowPos(h,nullptr,0,0,224,116,SWP_NOMOVE|SWP_NOACTIVATE|SWP_NOZORDER);
     for (int i=0;i<90;++i) {
         pump();
@@ -96,17 +131,23 @@ int main(int argc,char** argv) {
     wc.hInstance = GetModuleHandleW(nullptr);
     wc.lpszClassName = L"DiscordVoiceSyntheticTestOnly";
     if (!RegisterClassW(&wc)) return 7;
-    auto h = CreateWindowExW(WS_EX_NOACTIVATE|WS_EX_TOOLWINDOW,wc.lpszClassName,
+    const DWORD style = WS_EX_NOACTIVATE|WS_EX_TOOLWINDOW;
+    auto cover = CreateWindowExW(style,L"STATIC",L"Cover",WS_POPUP|SS_BLACKRECT,
+        48,48,208,124,nullptr,nullptr,wc.hInstance,nullptr);
+    auto h = CreateWindowExW(style,wc.lpszClassName,
         L"StreamCapture synthetic self-test",WS_POPUP,64,64,176,92,nullptr,nullptr,wc.hInstance,nullptr);
-    if (!h) return 8;
-    SetWindowPos(h,HWND_BOTTOM,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE|SWP_SHOWWINDOW);
-    UpdateWindow(h);
+    if (!h || !cover) return 8;
+    for (HWND panel : {cover,h}) {
+        if (!SetWindowPos(panel,HWND_BOTTOM,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE|SWP_SHOWWINDOW)) return 10;
+        UpdateWindow(panel);
+    }
     pump();
     DWORD owner=0;
     if (!GetWindowThreadProcessId(h,&owner) || owner!=GetCurrentProcessId()) return 9;
     auto ctx = BeginCapture(h);
-    int rc = ctx ? validate(h,ctx) : 11;
+    int rc = ctx ? validate(h,cover,ctx) : 11;
     DestroyWindow(h);
+    DestroyWindow(cover);
     if (ctx) {
         if (ReadFrame(ctx,nullptr,0,0,0)!=-1 && !rc) rc=20;
         EndCapture(ctx);

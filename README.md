@@ -32,10 +32,10 @@ For everyday use, install Discord Desktop and iCUE 5.54 or later and keep Node.j
 ~~~powershell
 npm test
 npm run validate
-npm run preview
+npm run test:browser
 ~~~
 
-Open `dist/Discord-Voice-Preview.html` for the demo. The [test guide](docs/Development.md) covers browser checks, window capture fixtures and frame-rate measurement.
+The browser checks require Chrome and generate `dist/Discord-Voice-Preview.html`. Run `npm run preview` to build just the demo. The [test guide](docs/Development.md) covers Windows capture checks and optional frame rate measurements.
 
 | Path | Contents |
 | --- | --- |
@@ -43,7 +43,10 @@ Open `dist/Discord-Voice-Preview.html` for the demo. The [test guide](docs/Devel
 | [local](local) | Windows tray app, Discord RPC and loopback bridge |
 | [picker](picker) | Pop-out detection, window placement, crop selection and JPEG encoding |
 | [capture](capture) | Native Windows Graphics Capture library |
-| [testbackground](testbackground) | Synthetic playback and placement checks |
+| [tests/unit](tests/unit) | Discord RPC, bridge, pairing and Stream Deck controls |
+| [tests/integration](tests/integration) | Browser flows, tray, window placement and capture |
+| [tests/fixtures](tests/fixtures) | Simulated tray bridge and shared Windows test helpers |
+| [benchmarks](benchmarks) | Optional playback speed and grayscale measurements |
 
 ## Privacy and history
 

@@ -1,38 +1,38 @@
 # Development and testing
 
-Run commands from the repository root after completing the [build steps](../README.md#build-on-windows).
+Run these commands from the repository root. Install dependencies with `npm ci`. See the [Windows build prerequisites](../README.md#build-on-windows) for the native tools.
 
-## Verify
+## Everyday checks
 
-The browser checks use Google Chrome and synthetic call data. The loopback test replaces the companion URL with an ephemeral port, supplies a fake source and verifies actual rendered pixels. The native synthetic tests create their own disposable windows. They do not open Discord or accept a capture target from the command line.
+`npm test` runs the unit tests for Discord RPC, pairing, bridge requests, video ownership and Stream Deck controls. These tests use substitute services and require neither a Discord account nor an EDGE.
 
 ~~~powershell
 npm test
-npm run test:widget
-npm run preview
-npm run test:integration
+npm run validate
+npm run test:browser
 ~~~
 
-Run the following checks on Windows. The fixture build compiles the test programs. The synthetic tests briefly show disposable panels and can trigger the Windows capture indicator.
+The browser suite runs in headless Google Chrome. To run just one part, use `npm run test:widget` for controls, pairing and layout, or `npm run test:integration` for the preview and local bridge. The latter rebuilds the preview, starts a loopback server on a temporary port and checks rendered pixels with a simulated stream.
+
+## Windows integration tests
+
+The build runs the companion's built-in checks. Adding `-WithFixtures` compiles the Windows test programs into `dist/tests/`. The runner tests the tray with a mock bridge, checks window placement and exercises the capture DLL and picker. It captures only its own disposable panels, which may briefly show the Windows capture indicator.
 
 ~~~powershell
 .\build.ps1 -WithFixtures
-.\picker\PlayerProbe.exe --self-test
-.\capture\SelfTest.exe --synthetic
-.\picker\MirrorFixture.exe --synthetic
-.\testbackground\build.ps1
-.\testbackground\BackgroundTest.exe
+.\tests\integration\windows\run.ps1
 ~~~
 
-With a connected landscape EDGE in extended display mode, run `.\testbackground\test-park.ps1 -RunSynthetic` to check actual placement, cropped frame colors while a separate window is minimized, saved area reuse and restoration. It creates two disposable windows and captures only the one it parks.
+With a landscape EDGE connected as an extended 2560 × 720 display, add `-Edge` to the runner. This also checks placement on that display, cropped video while the main panel is minimized, saved area reuse, bounds and DPI restoration, and preservation of a manual move.
 
-To check the 30 FPS path on a connected landscape EDGE, run these from the repository root after building the capture library. The last command measures the synthetic pattern on the actual widget canvas in Chrome. Only the disposable test panel is used as a capture source.
+## Optional playback benchmarks
+
+After running `.\build.ps1`, use a connected landscape EDGE in extended display mode to measure the 30 FPS path. The native benchmark reports fresh frames and grayscale accuracy for a generated test pattern. The last command measures the same pattern after it reaches the widget canvas in Chrome. The benchmark programs stay in `dist/benchmarks/` and are excluded from the release ZIP.
 
 ~~~powershell
-.\testbackground\compile-fps.ps1
-.\testbackground\FpsFixture.exe --synthetic
-npm run preview
-npm run test:integration -- --native-fps
+.\benchmarks\build.ps1
+.\dist\benchmarks\FpsFixture.exe --synthetic
+npm run benchmark:playback
 ~~~
 
 ## Data flow

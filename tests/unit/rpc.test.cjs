@@ -1,5 +1,4 @@
 'use strict';
-// Run: node --test work/local/rpc.test.cjs
 // All named pipes and OAuth requests are substituted before calling connect().
 const {test} = require('node:test');
 const assert = require('node:assert/strict');
@@ -7,7 +6,7 @@ const {EventEmitter} = require('node:events');
 const {createHash} = require('node:crypto');
 const net = require('node:net');
 const {setTimeout:wait} = require('node:timers/promises');
-const {connect} = require('./rpc.cjs');
+const {connect} = require('../../local/rpc.cjs');
 const clientId = '111111111111111111', me = '222222222222222222';
 const room = '333333333333333333', friend = '444444444444444444', guild = '555555555555555555';
 const sample = () => ({

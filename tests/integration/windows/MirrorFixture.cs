@@ -10,21 +10,6 @@ using System.Text;
 using System.Threading;
 using System.Windows.Forms;
 
-sealed partial class WindowSource {
-    public static WindowSource OwnPanel(IntPtr h) {
-        using(var p=Process.GetCurrentProcess()) {
-            int pid;
-            uint tid=GetWindowThreadProcessId(h,out pid);
-            if(tid==0 || pid!=p.Id)throw new InvalidOperationException();
-            var source=new WindowSource{Handle=h,App=p.ProcessName,Pid=p.Id,started=p.StartTime,thread=tid};
-            source.Title=source.Read(false);
-            source.identity=Normalize(source.Title);
-            source.windowClass=source.Read(true);
-            source.Fingerprint=Digest(source.Title,source.windowClass,source.App,@"C:\Fixture\MirrorFixture.exe");
-            return source;
-        }
-    }
-}
 sealed class MirrorFixture : Form {
     [DllImport("user32.dll")] static extern bool SetProcessDPIAware();
     [DllImport("user32.dll")] static extern bool SetWindowPos(IntPtr hwnd,IntPtr z,int x,int y,int w,int h,uint flags);

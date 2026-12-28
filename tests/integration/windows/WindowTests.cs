@@ -8,14 +8,12 @@ using System.Text;
 using System.Threading;
 using System.Windows.Forms;
 
-internal static class ParkedVideoTest {
+internal static class WindowTests {
     [StructLayout(LayoutKind.Sequential)] struct Rect { public int l,t,r,b; }
-    [DllImport("user32.dll")] static extern bool SetProcessDpiAwarenessContext(IntPtr mode);
-    [DllImport("user32.dll",CharSet=CharSet.Unicode)] static extern IntPtr CreateWindowEx(int ex,string cls,string title,
-        int style,int x,int y,int w,int h,IntPtr owner,IntPtr menu,IntPtr instance,IntPtr args);
-    [DllImport("user32.dll")] static extern bool SetWindowPos(IntPtr h,IntPtr z,int x,int y,int w,int height,int flags);
+    [DllImport("user32.dll")] static extern IntPtr GetWindow(IntPtr h,int mode);
+    [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr h);
+    [DllImport("user32.dll")] static extern bool IsIconic(IntPtr h);
     [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr h,out Rect bounds);
-    [DllImport("user32.dll")] static extern bool DestroyWindow(IntPtr h);
     [DllImport("user32.dll")] static extern bool ShowWindow(IntPtr h,int command);
     [DllImport("dwmapi.dll")] static extern int DwmFlush();
     static readonly Rectangle initial=new Rectangle(110,110,386,222);
@@ -28,14 +26,32 @@ internal static class ParkedVideoTest {
         Rect r;
         return GetWindowRect(h,out r)?Rectangle.FromLTRB(r.l,r.t,r.r,r.b):Rectangle.Empty;
     }
-    static IntPtr Panel(string title,Rectangle r) {
-        var h=CreateWindowEx(0,"STATIC",title,unchecked((int)0x80000000),r.Left,r.Top,r.Width,r.Height,
-            IntPtr.Zero,IntPtr.Zero,IntPtr.Zero,IntPtr.Zero);
-        if(h==IntPtr.Zero)throw new InvalidOperationException();
-        if(!SetWindowPos(h,new IntPtr(1),0,0,0,0,0x253)) {
-            DestroyWindow(h);throw new InvalidOperationException();
+    // PlayerBehind runs on the capture thread. Pump the window thread so
+    // ShowWindowAsync can restore the minimized source while Send waits.
+    static bool Send(int pid) {
+        bool sent=false;
+        var worker=new Thread(delegate(){sent=PlayerBehind.Send(player,pid);}){IsBackground=true};
+        worker.Start();
+        var clock=Stopwatch.StartNew();
+        while(worker.IsAlive && clock.ElapsedMilliseconds<2000){Application.DoEvents();Thread.Sleep(4);}
+        return !worker.IsAlive && sent;
+    }
+    static int Behind() {
+        const int Previous=3; // GW_HWNDPREV
+        int pid=WindowSource.OwnPanel(player).Pid;
+        if(Bounds(player)!=initial || GetWindow(main,Previous)!=player)return 1;
+        if(Send(pid+1) || EdgeParking.Eligible(player,pid+1) || !EdgeParking.Eligible(player,pid))return 2;
+        if(!Send(pid) || GetWindow(player,Previous)!=main)return 3;
+        ShowWindow(player,7); // SW_SHOWMINNOACTIVE
+        if(!IsIconic(player))return 4;
+        if(!Send(pid))return 5;
+        if(IsIconic(player) || !IsWindowVisible(player) || GetWindow(player,Previous)!=main)return 6;
+        if(Bounds(player)!=initial)return 7;
+        using(var tool=new TestPanel("Fixture tool",initial,0x80)) {
+            if(EdgeParking.Eligible(tool.Handle,pid))return 8;
         }
-        return h;
+        Console.WriteLine("PASS | PID and window eligibility, send behind, restore behind and original bounds.");
+        return 0;
     }
     static void Paint(Color color) {
         Application.DoEvents();
@@ -124,10 +140,12 @@ internal static class ParkedVideoTest {
             return 0;
         }
     }
-    static int Run() {
-        main=Panel("Fixture main",new Rectangle(100,100,420,240));
-        player=Panel("Fixture player",initial);
-        Application.DoEvents();DwmFlush();
+    static int ParkedVideo(TestPanel panel) {
+        if(!EdgeParking.Available()) {
+            Console.WriteLine("Connect a single XENEON EDGE as an extended 2560x720 display.");
+            return 65;
+        }
+        int pid=WindowSource.OwnPanel(player).Pid;
         for(int pass=0;pass<2;pass++) {
             var source=WindowSource.OwnPanel(player);
             var sibling=WindowSource.OwnPanel(main);
@@ -136,26 +154,39 @@ internal static class ParkedVideoTest {
             if(pass==1 && (saved==null || saved.SelectBeforePark(new[]{source})!=null ||
                 saved.SelectBeforePark(new[]{sibling,source})!=source || saved.Select(new[]{source,sibling})!=null))return 32;
             using(var lease=EdgeParking.TryPark(player,source.Pid)) {
-                if(lease==null || Bounds(player).Size!=frame || Screen.FromHandle(player).Primary)return 33;
+                var screen=Screen.FromHandle(player);
+                var target=new Rectangle(screen.Bounds.X+800,screen.Bounds.Y+90,frame.Width,frame.Height);
+                if(lease==null || screen.Primary || screen.Bounds.Size!=new Size(2560,720) || Bounds(player)!=target)return 33;
                 int status=Video(source,sibling,dpi,pass==1);
                 if(status!=0)return status;
             }
             Application.DoEvents();DwmFlush();
             if(Bounds(player)!=initial || source.WindowDpi!=dpi)return 34;
         }
-        Console.WriteLine("PASS | exact 386x222 original bounds and DPI restored twice, saved area replay verified.");
+        // Simulate moving the player after parking. Releasing the lease must
+        // preserve the user's new position instead of restoring the old one.
+        Rectangle moved;
+        using(var lease=EdgeParking.TryPark(player,pid)) {
+            if(lease==null)return 35;
+            moved=Bounds(player);
+            moved.Offset(20,0);
+            if(!panel.Move(moved))return 36;
+        }
+        if(Bounds(player)!=moved)return 37;
+        Console.WriteLine("PASS | centered placement, saved area replay, bounds and DPI restoration, user move preserved.");
         return 0;
     }
     [STAThread] static int Main(string[] args) {
-        if(args.Length!=1 || args[0]!="--synthetic")return 64;
-        if(!SetProcessDpiAwarenessContext(new IntPtr(-4)) || !EdgeParking.Available())return 65;
-        try {
-            int status=Run();
+        if(args.Length!=1 || (args[0]!="--synthetic" && args[0]!="--edge"))return 64;
+        if(!TestPanel.EnablePerMonitorDpi())return 65;
+        using(var panel=new TestPanel("Fixture player",initial))
+        using(var cover=new TestPanel("Fixture main",new Rectangle(100,100,420,240))) {
+            player=panel.Handle;
+            main=cover.Handle;
+            Application.DoEvents();DwmFlush();
+            int status=args[0]=="--edge"?ParkedVideo(panel):Behind();
             if(status!=0)Console.WriteLine("FAIL at check "+status);
             return status;
-        } finally {
-            if(player!=IntPtr.Zero)DestroyWindow(player);
-            if(main!=IntPtr.Zero)DestroyWindow(main);
         }
     }
 }

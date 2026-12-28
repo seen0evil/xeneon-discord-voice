@@ -20,8 +20,11 @@ try {
     if ($LASTEXITCODE) { throw 'StreamCapture.dll failed to compile.' }
     & "$vc\bin\Hostx64\x64\dumpbin.exe" /nologo /exports /dependents StreamCapture.dll
     if ($BuildTest) {
-        & $compiler @flags SelfTest.cpp /Fe:SelfTest.exe /link /guard:cf StreamCapture.lib user32.lib gdi32.lib ole32.lib
-        if ($LASTEXITCODE) { throw 'SelfTest.exe failed to compile.' }
+        $out = '..\dist\tests'
+        [void](New-Item -ItemType Directory -Force -Path $out)
+        & $compiler @flags ..\tests\integration\windows\StreamCaptureTest.cpp "/Fo:$out\StreamCaptureTest.obj" "/Fe:$out\StreamCaptureTest.exe" /link /guard:cf StreamCapture.lib user32.lib gdi32.lib ole32.lib
+        if ($LASTEXITCODE) { throw 'StreamCaptureTest.exe failed to compile.' }
+        Copy-Item -LiteralPath StreamCapture.dll -Destination $out -Force
     }
 } finally {
     $env:INCLUDE, $env:LIB, $env:TEMP, $env:TMP = $previous

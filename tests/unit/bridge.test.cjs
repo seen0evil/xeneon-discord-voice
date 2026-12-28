@@ -4,9 +4,9 @@ const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const http = require('node:http');
 const path = require('node:path');
-const { once } = require('node:events');
+const { once, EventEmitter } = require('node:events');
 const { PassThrough } = require('node:stream');
-const { createBridge, runTray } = require('./bridge.cjs');
+const { createBridge, runTray } = require('../../local/bridge.cjs');
 test('tray leaves an older listener alone, then reuses its port once released',async t=>{
   const previous=http.createServer();
   previous.listen(0,'127.0.0.1');await once(previous,'listening');
@@ -128,10 +128,8 @@ test('helper allowlist and exit codes, no launches outside a call', async t => {
   const { send, state, events, launches } = await fake(t);
   for (const route of ['/share','/call']) assert.equal((await send(route,'POST')).code, 200);
   assert.equal((await send('/watch','POST')).code,403);
-  assert.deepEqual(launches, [
-    [path.join(__dirname, 'CallWindow.exe'), ['--share']],
-    [path.join(__dirname, 'CallWindow.exe'), ['--call']]
-  ]);
+  const helper = path.resolve(__dirname, '../../local/CallWindow.exe');
+  assert.deepEqual(launches, [[helper, ['--share']], [helper, ['--call']]]);
   events.exit = 1;
   assert.equal((await send('/share', 'POST')).code, 409);
   events.fail = true;
@@ -321,7 +319,6 @@ test('tray reads redirected fragments, emits no credentials or roster, closes on
   assert.equal(exit,0);
   assert.equal(getBridge().server.listening,false);
 });
-const {EventEmitter} = require('node:events');
 const mirrorHeaders = (id = first) => ({'X-Voice-Key':key,'X-Mirror-Id':id, Origin:'null'});
 const frame = n => Buffer.from([0xff,0xd8,n,0xff,0xd9]);
 const packet = n => 'LIVE '+frame(n).toString('base64')+'\r\n';

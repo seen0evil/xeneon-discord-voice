@@ -6,16 +6,10 @@ using System.Drawing;
 using System.Drawing.Imaging;
 using System.Drawing.Text;
 using System.IO;
-using System.Runtime.InteropServices;
 using System.Threading;
 using System.Windows.Forms;
 
 internal static class FpsFixture {
-    [DllImport("user32.dll")] static extern bool SetProcessDpiAwarenessContext(IntPtr mode);
-    [DllImport("user32.dll",CharSet=CharSet.Unicode)] static extern IntPtr CreateWindowEx(int ex,string cls,string title,
-        int style,int x,int y,int w,int h,IntPtr owner,IntPtr menu,IntPtr instance,IntPtr args);
-    [DllImport("user32.dll")] static extern bool SetWindowPos(IntPtr h,IntPtr z,int x,int y,int w,int height,int flags);
-    [DllImport("user32.dll")] static extern bool DestroyWindow(IntPtr h);
     static readonly int[] levels={0,16,64,128,192,216,224,232,240,244,248,250,252,254,255};
     static readonly Rectangle region=new Rectangle(16,16,928,508);
     static readonly Size frame=new Size(960,540);
@@ -140,11 +134,9 @@ internal static class FpsFixture {
     [STAThread] static int Main(string[] args) {
         bool pipe=args.Length==1 && args[0]=="--synthetic-pipe";
         if(!pipe && (args.Length!=1 || args[0]!="--synthetic"))return 64;
-        if(!SetProcessDpiAwarenessContext(new IntPtr(-4)))return 65;
-        panel=CreateWindowEx(0,"STATIC","Video test",unchecked((int)0x80000000),80,80,480,270,IntPtr.Zero,IntPtr.Zero,IntPtr.Zero,IntPtr.Zero);
-        if(panel==IntPtr.Zero)return 66;
-        try {
-            if(!SetWindowPos(panel,new IntPtr(1),0,0,0,0,0x253))return 67;
+        if(!TestPanel.EnablePerMonitorDpi())return 65;
+        using(var fixture=new TestPanel("Video test",new Rectangle(80,80,480,270))) {
+            panel=fixture.Handle;
             Application.DoEvents();
             using(var lease=EdgeParking.TryPark(panel,Process.GetCurrentProcess().Id))
             using(artwork=new Bitmap(frame.Width,frame.Height,PixelFormat.Format32bppRgb)) {
@@ -166,6 +158,6 @@ internal static class FpsFixture {
                 }
             }
             return 0;
-        } finally {DestroyWindow(panel);}
+        }
     }
 }

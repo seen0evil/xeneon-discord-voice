@@ -21,12 +21,12 @@ Pass a writable, top-down 32-bit RGB buffer with a positive stride of at least f
 
 ## Build and test
 
-Build with a current Visual Studio C++ x64 toolchain and Windows SDK including C++/WinRT headers. The runtime is linked statically with /MT.
+Run these commands from the repository root with a current Visual Studio C++ x64 toolchain and Windows SDK including C++/WinRT headers. The runtime is linked statically with /MT.
 
 ```powershell
-.\build.ps1 -BuildTest
-.\SelfTest.exe
-.\SelfTest.exe --synthetic
+.\capture\build.ps1 -BuildTest
+.\dist\tests\StreamCaptureTest.exe
+.\dist\tests\StreamCaptureTest.exe --synthetic
 ```
 
-The first test checks null arguments without starting capture. The synthetic test creates a small non-activating window belonging to the test process, draws two colored rectangles, checks native pixels and padded rows, resizes the window and closes it. The test accepts no external window handle and writes no images.
+The first test checks null arguments without starting capture. The synthetic test calls the same DLL as the picker. It checks pixels and row padding, verifies that a covered panel keeps updating, then minimizes and restores it to check pausing and recovery. It also checks resizing and closing the source. The test captures only its own panel and writes no images.

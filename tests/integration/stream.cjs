@@ -1,14 +1,28 @@
 'use strict';
 const {chromium}=require('playwright-core'), assert=require('node:assert/strict');
 const {pathToFileURL}=require('node:url'),path=require('node:path');
-const {createBridge}=require('./local/bridge.cjs');
+const {createBridge}=require('../../local/bridge.cjs');
+const fs=require('node:fs');
 const {once,EventEmitter}=require('node:events');
 const {PassThrough}=require('node:stream');
 const {randomBytes}=require('node:crypto');
-const key=randomBytes(10).toString('hex');
-const nativeFps=process.argv[3]==='--native-fps';
-process.chdir(__dirname);
-(async()=>{
+const root=path.resolve(__dirname,'../..');
+
+async function checkLayouts(page, target, inspect) {
+  const sizes = page.locator('.sizes button');
+  for (const orientation of ['landscape', 'portrait']) {
+    for (const size of [0,1,2,3]) {
+      await sizes.nth(size).click();
+      const issues = await target.evaluate(inspect);
+      assert.deepEqual(issues, [], JSON.stringify({orientation,size,issues}));
+    }
+    await page.locator('#rotate').click();
+  }
+  await sizes.nth(1).click();
+}
+
+async function run(preview=path.join(root,'dist/Discord-Voice-Preview.html'), benchmark) {
+  const key=randomBytes(10).toString('hex');
   const actions=[];
   const fixture={channel:{id:'223456789012345678',name:'The Library',users:[
     {name:'Pip',speaking:true},{name:'Marmalade',mute:true},{name:'Poppy',stream:true},{name:'Me',self:true}
@@ -17,14 +31,11 @@ process.chdir(__dirname);
   const areaToken=randomBytes(384).toString('base64');
   const guardHeaders=[],detectHeaders=[],behindRequests=[];
   let heldFrames=0;
-  const app=createBridge({key,clientId:'123456789012345678',emit:e=>{if(e.type==='pair')prompt=e;if(nativeFps && e.type==='mirror')console.log('Synthetic mirror',e.state);},
+  const app=createBridge({key,clientId:'123456789012345678',emit:e=>{if(e.type==='pair')prompt=e;if(benchmark && e.type==='mirror')console.log('Synthetic mirror',e.state);},
     openMirror(useArea,detect,quick){
-      if(nativeFps) {
+      if(benchmark) {
         if(!quick || source) throw Error('Only one synthetic quick source is allowed');
-        const dir=path.resolve('testbackground');
-        source=require('node:child_process').spawn(path.join(dir,'FpsFixture.exe'),['--synthetic-pipe'],
-          {cwd:dir,windowsHide:true,stdio:['pipe','pipe','ignore'],shell:false});
-        source.once('exit',code=>console.log('Fixture exit',code));
+        source=benchmark.openFixture();
         return source;
       }
       source=Object.assign(new EventEmitter(),{stdout:new PassThrough(),stdin:new PassThrough(),stopped:false,useArea,detect,quick,kill(){this.stopped=true;}});
@@ -55,11 +66,13 @@ process.chdir(__dirname);
       }
       if(r.url().endsWith('/watch/behind'))behindRequests.push([r.method(),!!r.headers()['x-mirror-id'],r.headers()['x-voice-key']===key,r.postData()]);
     });
-    const fs=require('node:fs');
-    const built=fs.readFileSync(process.argv[2]||'dist/Discord-Voice-Preview.html','utf8');
+    const built=fs.readFileSync(preview,'utf8');
     assert.ok(built.includes('127.0.0.1:48632'));
-    fs.writeFileSync('qa-preview.html',built.replaceAll('127.0.0.1:48632','127.0.0.1:'+app.server.address().port));
-    await p.goto(pathToFileURL(path.resolve('qa-preview.html')).href);
+    // Keep a file origin for pairing and reloads, without creating a copy on disk.
+    const url=pathToFileURL(path.join(root,'dist/tests/stream.html')).href;
+    const body=built.replaceAll('127.0.0.1:48632','127.0.0.1:'+app.server.address().port);
+    await p.route(url, route=>route.fulfill({contentType:'text/html',body}));
+    await p.goto(url);
     const f=p.frameLocator('iframe'), el=s=>f.locator(s);
     await el('#viewToggle').waitFor();
     const sizes=await el('.streamCard').evaluate(async el=>{
@@ -68,53 +81,17 @@ process.chdir(__dirname);
       await image.decode();await document.fonts.ready;return [image.naturalWidth,image.naturalHeight];
     });
     assert.ok(sizes[0]>800 && sizes[1]>400);
-    await p.waitForTimeout(280);
-    await p.screenshot({path:'preview.png'});
     await el('#viewToggle').click();await el('.channel').nth(1).click();
     assert.equal(await el('#roomTitle').textContent(),'Co-op · 2');
     await el('#viewToggle').click();
-    for(const i of [0,1,2,3]) await p.locator('.sizes button').nth(i).click();
-    await p.locator('#rotate').click();await p.locator('#rotate').click();
-    await p.locator('.sizes button').nth(1).click();
     await el('#settings').click();await el('#pairPC').click();await el('#pairCode').waitFor();
     assert.equal(await el('#pairCode').textContent(),prompt.code);
-    await p.screenshot({path:'pairing.png'});
     app.decide(prompt.id,true);
     await f.getByText('The Library',{exact:true}).waitFor();
     await p.reload();
     await f.getByText('The Library',{exact:true}).waitFor();
-    await p.screenshot({path:'follow.png'});
-    if(nativeFps) {
-      // The test child captures its own synthetic panel. Count unique decoded
-      // sequence IDs in the actual widget canvas, after a brief warm-up.
-      await el('#mirrorCanvas').evaluate(canvas=>{
-        const ctx=canvas.getContext('2d',{alpha:false}),paint=ctx.drawImage.bind(ctx);
-        const data=window.measurement={times:[],ids:[],gray:[]};
-        ctx.drawImage=(...args)=>{
-          paint(...args);
-          if(canvas.width!==928 || canvas.height!==508)return;
-          const now=performance.now();
-          const line=ctx.getImageData(40,352,354,1).data;
-          let id=0;
-          for(let i=0;i<12;i++)if(line[i*32*4]<100)id|=1<<i;
-          if(!data.gray.length) data.gray=Array.from({length:15},(_,i)=>ctx.getImageData(44+i*56,44,1,1).data[0]);
-          if(!data.start)data.start=now;
-          if(now-data.start>400 && now-data.start<4200){data.times.push(now);data.ids.push(id);}
-        };
-      });
-      await el('#controls button').nth(3).click();
-      await el('#mirrorPlayer[data-method=quick][data-state=live]').waitFor({timeout:10000});
-      await p.waitForTimeout(4300);
-      const {times,ids,gray}=await el('#mirrorCanvas').evaluate(()=>window.measurement);
-      const fps=1000*(new Set(ids).size-1)/(times.at(-1)-times[0]);
-      console.log('Native through loopback to widget canvas:',new Set(ids).size,'distinct /',times.length,'paints,',fps.toFixed(2),'fresh FPS. Gray ramp:',gray.join(','));
-      assert.ok(fps>18 && fps<=31 && times.length>=70);
-      assert.ok([0,16,64,128,192,216,224,232,240,244,248,250,252,254,255].every((v,i)=>Math.abs(gray[i]-v)<=3));
-      assert.ok(heldFrames>60);
-      assert.deepEqual(errors,[]);
-      await el('#mirrorPlayer').waitFor({state:'hidden',timeout:6000});
-      assert.equal(source.exitCode,0);
-      return;
+    if (benchmark) {
+      return await benchmark.measure({p, el, errors, getSource:()=>source, getHeldFrames:()=>heldFrames});
     }
     await el('#controls button').nth(0).click();await f.getByText('Unmute',{exact:true}).waitFor();
     await el('#controls button').nth(1).click();await f.getByText('Undeafen',{exact:true}).waitFor();
@@ -132,7 +109,7 @@ process.chdir(__dirname);
         else {g.fillStyle=color;g.fillRect(0,0,960,540);}
         return c.toDataURL('image/jpeg',.94).split(',')[1];
       });
-    },'data:image/png;base64,'+fs.readFileSync('widget/assets/race.png').toString('base64'));
+    },'data:image/png;base64,'+fs.readFileSync(path.join(root,'widget/assets/race.png')).toString('base64'));
     const start=async(how='manual')=>{
       const old=source;
       if(how==='manual') {
@@ -170,11 +147,10 @@ process.chdir(__dirname);
       }
       throw Error('Expected new canvas pixel on channel '+channel);
     };
-    async function find(saved=false) {
+    async function find() {
       const old=source;
       await el('#areaOptions').click();
       await el('#findStream').waitFor();
-      await p.locator('iframe').screenshot({path:saved?'find-saved.png':'find.png'});
       await el('#findStream').click();
       await el('#mirrorPlayer[data-method=detect][data-state=matching]').waitFor();
       for(let i=0;i<40 && old===source;i++)await p.waitForTimeout(50);
@@ -219,8 +195,6 @@ process.chdir(__dirname);
       assert.equal((await ack).status(),200);
       await p.waitForTimeout(100);
     };
-    send(art);await p.waitForTimeout(210);
-    await p.locator('iframe').screenshot({path:'found.png'});
     await behind('Send behind');
     source.stdout.write('WAITING\n');
     await el('#mirrorPlayer[data-state=searching]').waitFor();
@@ -254,35 +228,20 @@ process.chdir(__dirname);
     send(b);await color(1);
     source.stdout.write('PAUSED\n');
     await el('#mirrorPlayer[data-state=paused]').waitFor();
-    await p.waitForTimeout(160);
-    await p.locator('iframe').screenshot({path:'paused.png'});
     send(art);await live();
-    await p.waitForTimeout(200);
-    await p.locator('iframe').screenshot({path:'inside.png'});
     await el('#mirrorExpand').click();await el('#mirrorPlayer.expanded').waitFor();
-    await p.locator('iframe').screenshot({path:'expanded.png'});
     await canvas.click();await el('#mirrorPlayer.expanded').waitFor({state:'hidden'});
     const tick=setInterval(()=>send(art),145);
     try {
-      for(const turn of [0,1]){
-        for(const size of [0,1,2,3]){
-          await p.locator('.sizes button').nth(size).click();
-          await p.waitForTimeout(65);
-          const issues=await player.evaluate(container=>{
-            const errors=[];
-            for(const e of container.querySelectorAll('canvas,button')){
-              const r=e.getBoundingClientRect();
-              if(r.width<1 || r.height<1 || r.left<0 || r.top<0 || r.right>innerWidth+1 || r.bottom>innerHeight+1)
-                errors.push([e.id,r.toJSON()]);
-            }
-            return errors;
-          });
-          assert.deepEqual(issues,[],JSON.stringify({turn,size,issues}));
-          if(size===0)await p.locator('iframe').screenshot({path:turn?'inside-vs.png':'inside-s.png'});
+      await checkLayouts(p, player, container=>{
+        const errors=[];
+        for(const e of container.querySelectorAll('canvas,button')){
+          const r=e.getBoundingClientRect();
+          if(r.width<1 || r.height<1 || r.left<0 || r.top<0 || r.right>innerWidth+1 || r.bottom>innerHeight+1)
+            errors.push([e.id,r.toJSON()]);
         }
-        await p.locator('#rotate').click();
-      }
-      await p.locator('.sizes button').nth(1).click();
+        return errors;
+      });
     }finally{clearInterval(tick);}
     async function stop(){
       await el('#mirrorStop').click();await player.waitFor({state:'hidden'});
@@ -291,7 +250,7 @@ process.chdir(__dirname);
     }
     await stop();
     await el('#areaOptions').waitFor();
-    await find(true);send(b);await live();await color(1);await stop();
+    await find();send(b);await live();await color(1);await stop();
     await el('#areaOptions').waitFor();
     assert.ok(await el('body').evaluate((e,token)=>JSON.stringify(localStorage).includes(token),areaToken));
     // Reload simulates opening iCUE next time. Joining should not start capture.
@@ -300,23 +259,13 @@ process.chdir(__dirname);
     await el('#areaOptions').waitFor();
     assert.ok(source.stopped);
     assert.equal(await el('body').evaluate((e,token)=>e.outerHTML.includes(token),areaToken),false);
-    await p.locator('iframe').screenshot({path:'saved.png'});
-    for(const turn of [0,1]){
-      for(const size of [0,1,2,3]){
-        await p.locator('.sizes button').nth(size).click();await p.waitForTimeout(60);
-        const issues=await el('body').evaluate(()=>{
-          const a=document.getElementById('areaOptions').getBoundingClientRect();
-          const h=document.getElementById('streamHead').getBoundingClientRect();
-          const bad=[...document.querySelectorAll('#areaOptions,.action,.keyLabel')].filter(e=>e.offsetWidth && (e.scrollWidth>e.clientWidth+2||e.scrollHeight>e.clientHeight+2)).map(e=>e.id||e.className);
-          if(a.width<1 || a.right>innerWidth+1 || h.right>a.left+1 || a.top<0) bad.push('heading');
-          return bad;
-        });
-        assert.deepEqual(issues,[],JSON.stringify({turn,size,issues}));
-        if(size===0)await p.locator('iframe').screenshot({path:turn?'saved-vs.png':'saved-s.png'});
-      }
-      await p.locator('#rotate').click();
-    }
-    await p.locator('.sizes button').nth(1).click();
+    await checkLayouts(p, el('body'), ()=>{
+      const a=document.getElementById('areaOptions').getBoundingClientRect();
+      const h=document.getElementById('streamHead').getBoundingClientRect();
+      const bad=[...document.querySelectorAll('#areaOptions,.action,.keyLabel')].filter(e=>e.offsetWidth && (e.scrollWidth>e.clientWidth+2||e.scrollHeight>e.clientHeight+2)).map(e=>e.id||e.className);
+      if(a.width<1 || a.right>innerWidth+1 || h.right>a.left+1 || a.top<0) bad.push('heading');
+      return bad;
+    });
     await start('saved');send(art);await live();await stop();
     await start('tile');source.stdout.write('PICKING\n');
     await el('#mirrorPlayer[data-state=choosing]').waitFor();
@@ -329,7 +278,6 @@ process.chdir(__dirname);
     assert.ok(!await el('body').evaluate((e,token)=>JSON.stringify(localStorage).includes(token),areaToken));
     await start();source.stdout.write('AREA '+areaToken+'\n');send(a);await live();await stop();
     await el('#areaOptions').click();
-    await p.locator('iframe').screenshot({path:'options.png'});
     await el('#forgetArea').click();
     await el('#areaOptions').waitFor();
     assert.ok(!await el('body').evaluate((e,token)=>JSON.stringify(localStorage).includes(token),areaToken));
@@ -343,8 +291,6 @@ process.chdir(__dirname);
     assert.equal(source.stopped,true);
     await start();source.stdout.write('AREA '+areaToken+'\n');send(art);await live();await stop();
     await start('saved');send(art);await live();
-    await p.waitForTimeout(200);
-    await p.locator('iframe').screenshot({path:'inside-no-flag.png'});
     fixture.channel.name='Test switch';fixture.channel.id='323456789012345678';publish(fixture);
     // Revocation and EOF are synchronous. The child finishes cleanup on
     // the following event-loop turn, after the parked window can be restored.
@@ -368,4 +314,12 @@ process.chdir(__dirname);
     assert.deepEqual(errors,[]);
     console.log('PASS preview, pairing, audio, share, detected / manual / saved video, send and restore behind, loss, recovery after missed detection and malformed frames, pause, expand, 8 sizes, channel switch and disconnect');
   } finally {await browser.close();app.close();}
-})().catch(err=>{console.error(err.stack||err.message);process.exitCode=1});
+}
+
+module.exports = run;
+if (require.main === module) {
+  run(process.argv[2]).catch(err => {
+    console.error(err);
+    process.exitCode = 1;
+  });
+}

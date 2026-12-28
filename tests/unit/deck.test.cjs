@@ -2,7 +2,7 @@ const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const vm = require('node:vm');
-const source = fs.readFileSync(__dirname + '/widget/deck.js', 'utf8');
+const source = fs.readFileSync(require.resolve('../../widget/deck.js'), 'utf8');
 
 function makeBridge({ selected = '', preview = false, initialized = true, tiles = false } = {}) {
   const calls = [], changes = [], listeners = {}, timers = new Map();

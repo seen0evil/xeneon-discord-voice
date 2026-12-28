@@ -5,7 +5,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const {chromium} = require('playwright-core');
-const root = path.resolve(__dirname, 'widget');
+const root = path.resolve(__dirname, '../../widget');
 const url = 'https://local.invalid/index.html';
 const guild = '123456789012345678', chat = '223456789012345678', idle = '323456789012345678';
 const bridge = 'http://127.0.0.1:48632', pairing = '0123456789abcdeffedc';
@@ -46,6 +46,33 @@ function installMocks() {
     }};
     window.icueEvents.onDataUpdated();
   };
+}
+async function checkDemoLayouts(page) {
+  const sizes = [[840,344],[840,696],[1688,696],[2536,696],[2560,720],
+    [696,416],[696,840],[696,1688],[696,2536]];
+  await page.evaluate(() => document.fonts.ready);
+  for (const [width,height] of sizes) {
+    await page.setViewportSize({width,height});
+    const overflow = await page.evaluate(() => {
+      const elements = document.querySelectorAll('#channels,#roster,.person,.channel,.action,.keyLabel,.identity,.workspace,#panel');
+      // Channel and member lists can scroll vertically on the smaller panels.
+      return [...elements].filter(el => el.scrollWidth > el.clientWidth + 2 ||
+        (!el.matches('.list') && el.scrollHeight > el.clientHeight + 2))
+        .map(el => el.id || el.className);
+    });
+    assert.deepEqual(overflow, [], `Overflow at ${width} × ${height}: ${overflow}`);
+    if (width === 840) {
+      await page.locator('#settings').click();
+      await page.locator('#sheet[open] #close').click();
+      const controls = page.locator('#controls button');
+      await controls.nth(1).click();
+      await controls.nth(3).click();
+      await page.locator('#streamList .watching').waitFor();
+      await controls.nth(3).click();
+      await controls.nth(1).click();
+    }
+  }
+  await page.setViewportSize({width:840,height:696});
 }
 async function main(){
   const browser = await chromium.launch({channel:'chrome',headless:true,
@@ -117,6 +144,7 @@ async function main(){
     await p.goto(url);
     assert.deepEqual(errors,[]);
     await mode('Demo');
+    await checkDemoLayouts(p);
     assert.equal(await text('#roomTitle'),'In this call');
     assert.equal(await text('#server'),'Lounge');
     assert.equal(await text('#viewToggle'),'Channels');

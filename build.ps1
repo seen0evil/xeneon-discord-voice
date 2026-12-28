@@ -37,11 +37,13 @@ try {
 
     & .\capture\build.ps1 -BuildTest:$WithFixtures
     & .\picker\PlayerBuild.ps1
-    & .\picker\build.ps1 -WithFixture:$WithFixtures
+    & .\picker\build.ps1
+    if ($WithFixtures) { & .\tests\integration\windows\build.ps1 }
     $helpers = @('picker\StreamMirror.exe', 'picker\PlayerProbe.exe', 'capture\StreamCapture.dll',
                  'local\bridge.cjs', 'local\mirror.cjs', 'local\rpc.cjs')
     Copy-Item -LiteralPath $helpers -Destination $companion -Force
 
+    # Check each executable once, from its final location with the packaged dependencies.
     foreach ($path in @('Discord Voice.exe', 'Companion\CallWindow.exe', 'Companion\StreamMirror.exe', 'Companion\PlayerProbe.exe')) {
         $exe = Join-Path $output $path
         $test = Start-Process -FilePath $exe -WindowStyle Hidden -ArgumentList '--self-test' -PassThru -Wait
@@ -49,6 +51,7 @@ try {
         if ($path -ne 'Companion\CallWindow.exe' -and (Get-Item -LiteralPath $exe).VersionInfo.FileVersion -ne "$version.0") {
             throw "$path version does not match widget version $version."
         }
+        Write-Host "$path self-test passed."
     }
 
     # Only package these runtime files. Extra files from local testing stay out.

@@ -15,13 +15,18 @@ class FakeTray {
  }
  [STAThread] public static int Main(){
    Application.EnableVisualStyles();
-   if(!File.ReadAllText("Companion/bridge.cjs").StartsWith("// TEST HARNESS"))return 8;
+   string dir=AppDomain.CurrentDomain.BaseDirectory;
+   if(!File.ReadAllText(Path.Combine(dir,"Companion","bridge.cjs")).StartsWith("// TEST HARNESS"))return 8;
    form=new VoiceTray(true,1f);
    try{
      var h=form.Handle;
      var cfg=Setup.Parse("{\"clientId\":\"123456789012345678\",\"key\":\"1234567890abcdef1234\"}");
-     cfg.Save(Path.Combine(Environment.CurrentDirectory,"sample-settings.json"));cfg.Save(Path.Combine(Environment.CurrentDirectory,"sample-settings.json"));
-     if(!cfg.legacy || Setup.Parse(File.ReadAllText("sample-settings.json")).key!=cfg.key)return 9;
+     string file=Path.Combine(dir,Guid.NewGuid().ToString("N")+".json");
+     try {
+       cfg.Save(file);
+       cfg.Save(file); // Exercise replacement of an existing configuration.
+       if(!cfg.legacy || Setup.Parse(File.ReadAllText(file)).key!=cfg.key)return 9;
+     } finally { File.Delete(file); }
      typeof(VoiceTray).GetField("saved",Flags).SetValue(form,cfg);
      Call("Home");Call("RunWorker",true);
      if(!WaitFor("page","pair")){Console.WriteLine("No pair event "+Get("phase")+" "+Get("detail"));return 1;}
