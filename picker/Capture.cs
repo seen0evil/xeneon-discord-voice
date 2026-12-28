@@ -10,8 +10,8 @@ using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading;
 
-// Never enumerate the desktop for pixels. Only a window selected in the UI
-// is handed to Windows Graphics Capture, and that happens on the MTA thread.
+// Never capture a display. Only a manual choice or an unambiguous match to
+// a previously approved crop reaches Windows Graphics Capture on the MTA.
 sealed partial class WindowSource {
     delegate bool EnumProc(IntPtr hwnd,IntPtr arg);
     [DllImport("user32.dll")] static extern bool EnumWindows(EnumProc cb,IntPtr arg);
@@ -40,6 +40,7 @@ sealed partial class WindowSource {
     uint thread;
     DateTime started;
     Size originalSize;
+    int originalDpi;
     string Read(bool name) {
         var text=new StringBuilder(2048);
         int n=name?GetClassName(Handle,text,text.Capacity):GetWindowText(Handle,text,text.Capacity);
@@ -49,9 +50,9 @@ sealed partial class WindowSource {
         Bounds r;
         return GetWindowRect(Handle,out r)?new Size(r.r-r.l,r.b-r.t):Size.Empty;
     }
-    public static List<WindowSource> Find() {
+    public static List<WindowSource> Find(bool verify=false) {
         var found=new List<WindowSource>();
-        EnumWindows(delegate(IntPtr hwnd,IntPtr unused){
+        bool complete=EnumWindows(delegate(IntPtr hwnd,IntPtr unused){
             if(!IsWindowVisible(hwnd))return true;
             int pid;
             uint threadId=GetWindowThreadProcessId(hwnd,out pid);
@@ -64,11 +65,15 @@ sealed partial class WindowSource {
                     row.Title=row.Read(false);
                     row.identity=Normalize(row.Title);
                     row.windowClass=row.Read(true);
-                    if(row.identity.Length>0 && row.windowClass.Length>0)found.Add(row);
+                    if(row.identity.Length>0 && row.windowClass.Length>0) {
+                        if(verify)row.VerifyForReuse(p);
+                        found.Add(row);
+                    }
                 }
             } catch(ArgumentException){} catch(InvalidOperationException){} catch(System.ComponentModel.Win32Exception){}
             return true;
         },IntPtr.Zero);
+        if(!complete)found.Clear();
         return found;
     }
     public string Check(Process process) {
@@ -79,10 +84,13 @@ sealed partial class WindowSource {
         if(Minimized)return "paused";
         Size size=Dimensions();
         if(size.Width<=0 || size.Height<=0)return "closed";
-        if(originalSize.IsEmpty)originalSize=size;
-        return originalSize!=size?"resized":null;
+        int dpi=WindowDpi;
+        if(originalSize.IsEmpty){originalSize=size;originalDpi=dpi;}
+        return originalSize!=size || originalDpi!=dpi?"resized":null;
     }
     public void ResetSize(){originalSize=Size.Empty;}
+    public Size InitialSize{get{return originalSize;}}
+    public int InitialDpi{get{return originalDpi;}}
 }
 
 static class Frame {
@@ -140,25 +148,38 @@ sealed class MirrorSession {
     readonly WindowSource source;
     readonly TextWriter output;
     readonly Action<string> completed;
+    readonly SavedArea reuse;
     readonly object gate=new object();
     readonly ManualResetEventSlim cancel=new ManualResetEventSlim(false);
     Bitmap next;
     Rectangle crop;
-    volatile bool live, paused;
+    volatile bool live, paused, sent;
+    public bool Sent {get{return sent;}}
     public bool Paused {get{return paused;}}
     public Size SourceSize {get;private set;}
-    public MirrorSession(WindowSource selection,TextWriter pipe,Action<string> callback) {
-        source=selection;output=pipe;completed=callback;
+    public bool CanRemember {get{return source.Fingerprint!=null && source.InitialDpi>0;}}
+    public MirrorSession(WindowSource selection,TextWriter pipe,Action<string> callback,SavedArea saved=null) {
+        source=selection;output=pipe;completed=callback;reuse=saved;
     }
     public void Start() {
         var thread=new Thread(Run){IsBackground=true,Name="Discord window preview"};
         thread.SetApartmentState(ApartmentState.MTA);
         thread.Start();
     }
-    public void Publish(Rectangle selection) {
-        if(live)return;
+    public bool Publish(Rectangle selection,AreaRequest request=null,bool remember=false) {
+        if(live || cancel.IsSet || reuse!=null || SourceSize.IsEmpty)return false;
+        if(request!=null) {
+            string value="clear";
+            if(remember) {
+                if(!CanRemember || !SavedArea.ValidCrop(SourceSize,selection))return false;
+                value=new SavedArea(SourceSize,source.InitialSize,source.InitialDpi,selection,source.Fingerprint).Seal(request.Entropy);
+                if(value==null)return false;
+            }
+            output.WriteLine("AREA "+value);
+        }
         crop=selection.IsEmpty?new Rectangle(Point.Empty,SourceSize):selection;
         live=true;
+        return true;
     }
     public void Stop(){cancel.Set();}
     public Bitmap Take() {
@@ -174,6 +195,7 @@ sealed class MirrorSession {
                 source.ResetSize();
                 string state=source.Check(p);
                 if(state!=null)reason=state=="paused"?"unavailable":state;
+                else if(cancel.IsSet)reason="cancelled";
                 else reason=Capture(p);
             }
         } catch(ArgumentException){reason="closed";}
@@ -191,6 +213,11 @@ sealed class MirrorSession {
             int w,h;
             if(FrameSize(ctx,out w,out h)!=1 || w<=0 || h<=0 || (long)w*h>40000000L)return "unavailable";
             SourceSize=new Size(w,h);
+            if(reuse!=null) {
+                if(!reuse.Matches(source.Fingerprint,source.InitialSize,source.InitialDpi,SourceSize))return "resized";
+                crop=reuse.Crop;
+                live=true;
+            }
             var full=new Rectangle(0,0,w,h);
             using(var raw=new Bitmap(w,h,PixelFormat.Format32bppRgb)) {
                 var clock=Stopwatch.StartNew();
@@ -201,6 +228,7 @@ sealed class MirrorSession {
                     due=clock.ElapsedMilliseconds+85;
                     string state=source.Check(process);
                     if(state=="paused") {
+                        if(reuse!=null && !sent)return "unavailable";
                         if(!paused && live)output.WriteLine("PAUSED");
                         paused=true;
                         firstDeadline=clock.ElapsedMilliseconds+10000;
@@ -235,7 +263,7 @@ sealed class MirrorSession {
                         state=source.Check(process);
                         if(state=="paused")continue;
                         if(state!=null)return state;
-                        if(!cancel.IsSet)output.WriteLine("LIVE "+jpg);
+                        if(!cancel.IsSet){output.WriteLine("LIVE "+jpg);sent=true;}
                         due=clock.ElapsedMilliseconds+85;
                     } else {
                         Put(Frame.Scale(raw,full,new Size(960,540)));

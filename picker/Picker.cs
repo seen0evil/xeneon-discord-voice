@@ -10,7 +10,8 @@ using System.Windows.Forms;
 
 [assembly:AssemblyTitle("Discord Voice · Stream Mirror")]
 [assembly:AssemblyDescription("Mirror a selected Discord window in your XENEON EDGE widget")]
-[assembly:AssemblyVersion("0.3.0.0")]
+[assembly:AssemblyVersion("0.4.0.0")]
+[assembly:AssemblyFileVersion("0.4.0.0")]
 
 sealed class CropView : Control {
     Bitmap frame;
@@ -97,8 +98,10 @@ sealed class Picker : Form {
     readonly Button next,back,extra;
     readonly Label headline,hint,caption,note,step;
     readonly TextWriter output;
+    readonly AreaRequest areaRequest;
+    readonly CheckBox remember;
     MirrorSession session;
-    bool goingBack,quitting,live;
+    bool goingBack,quitting,live,saveFailed;
     string reason="cancelled";
     int U(float x){return (int)Math.Round(x*scale);}
     Font Face(int px,bool bold){return new Font("Segoe UI",U(px),bold?FontStyle.Bold:FontStyle.Regular,GraphicsUnit.Pixel);}
@@ -120,8 +123,9 @@ sealed class Picker : Form {
     static bool Edge(Screen screen) {
         return (screen.Bounds.Width==2560 && screen.Bounds.Height==720) || (screen.Bounds.Width==720 && screen.Bounds.Height==2560);
     }
-    Picker(TextWriter pipe) {
+    Picker(TextWriter pipe,AreaRequest request) {
         output=pipe;
+        areaRequest=request;
         Screen screen=Screen.PrimaryScreen;
         if(Edge(screen))foreach(var s in Screen.AllScreens)if(!Edge(s)){screen=s;break;}
         var area=screen.WorkingArea;
@@ -157,6 +161,9 @@ sealed class Picker : Form {
         Place(preview,26,156,652,310);preview.Changed+=UpdateButtons;
         note=TextAt("",27,474,650,48,14,false,Muted);
         back=Key("Cancel",26,530,136,44,false,Back);
+        remember=Place(new CheckBox{Text="Remember this area",Visible=false,Checked=false,Cursor=Cursors.Hand,
+            Font=Face(14,true),ForeColor=White,FlatStyle=FlatStyle.Standard},184,530,254,44);
+        remember.CheckedChanged+=delegate{saveFailed=false;UpdateButtons();};
         next=Key("Preview window",451,530,227,44,true,Advance);
         timer.Tick+=delegate{
             if(session==null || live)return;
@@ -191,12 +198,14 @@ sealed class Picker : Form {
         step.Text="1  OF  2";
         headline.Text="Choose a Discord window";
         hint.Text="Play the stream in Discord first. You can crop out the chat in the next step.";
+        if(areaRequest!=null && areaRequest.RestoreRequested)
+            hint.Text="The saved area no longer matches one window. Choose the stream window again.";
         caption.Text="Discord desktop windows";
         extra.Text="Refresh";extra.Enabled=true;
         back.Text="Cancel";next.Text="Preview window";
-        list.Visible=true;preview.Visible=false;
+        list.Visible=true;preview.Visible=false;remember.Visible=false;remember.Checked=false;
         list.Items.Clear();
-        foreach(var window in WindowSource.Find())list.Items.Add(window);
+        foreach(var window in WindowSource.Find(areaRequest!=null))list.Items.Add(window);
         list.SelectedIndex=list.Items.Count==1?0:-1;
         RefreshChoice();
     }
@@ -217,6 +226,7 @@ sealed class Picker : Form {
             hint.Text="Drag across the video to crop it, or leave the full window visible.";
             caption.Text=w.Title;
             list.Visible=false;preview.Visible=true;
+            saveFailed=false;remember.Checked=false;remember.Visible=areaRequest!=null;
             back.Text="Back";next.Text="Show in widget";extra.Text="Reset crop";
             session=new MirrorSession(w,output,delegate(string result){
                 Post(delegate{Finished(result);});
@@ -224,8 +234,10 @@ sealed class Picker : Form {
             UpdateButtons();timer.Start();session.Start();return;
         }
         if(!preview.Ready || session.Paused || goingBack || live)return;
+        if(!session.Publish(preview.Crop,areaRequest,remember.Checked)) {
+            saveFailed=true;UpdateButtons();return;
+        }
         live=true;timer.Stop();
-        session.Publish(preview.Crop);
         preview.SetFrame(null,Size.Empty);
         Hide();
     }
@@ -233,8 +245,16 @@ sealed class Picker : Form {
         if(session==null || goingBack || quitting || live)return;
         next.Enabled=preview.Ready && !session.Paused;
         extra.Enabled=!preview.Crop.IsEmpty;
+        bool eligible=areaRequest!=null && session.CanRemember && SavedArea.ValidCrop(session.SourceSize,preview.Crop);
+        if(!eligible)remember.Checked=false;
+        remember.Enabled=eligible && next.Enabled;
         note.ForeColor=Color.FromArgb(255,204,161);
         note.Text=session.Paused?"Restore the Discord window to continue.":
+            saveFailed?"Windows could not save this area. Uncheck Remember this area to show it once.":
+            remember.Checked?"Future Watch taps in this channel will show whatever is in this area, including private messages. Audio stays in Discord.":
+            areaRequest!=null && preview.Ready && !session.CanRemember?"This window cannot be verified for reuse. You can show it once. Anything visible in the selected area will appear in the widget.":
+            areaRequest!=null && !eligible?"Drag to crop before remembering an area. Anything in the picture, including private messages, will appear in the widget.":
+            areaRequest!=null?"Anything visible here will appear in the widget. Check Remember this area to reuse the same crop on future Watch taps.":
             "Anything in the selected area will appear in the widget, including private messages. Audio stays in Discord.";
     }
     void Back() {
@@ -253,7 +273,6 @@ sealed class Picker : Form {
     void Post(Action action) {
         try {BeginInvoke(action);} catch(InvalidOperationException){}
     }
-    public void ParentGone(){Post(Close);}
     protected override void Dispose(bool disposing) {
         if(disposing)timer.Dispose();
         base.Dispose(disposing);
@@ -282,12 +301,55 @@ sealed class Picker : Form {
             using(var scaled=Frame.Scale(input,new Rectangle(0,0,1920,1080),new Size(960,540)))
                 if(scaled.Size!=new Size(960,540))return 10;
         }
-        return 0;
+        return AreaTests.Run();
+    }
+    // A successful repeat never constructs, activates, or moves a form. All
+    // mismatches before the first published frame return to manual selection.
+    static string TryReuse(AreaRequest request,TextWriter output,ManualResetEventSlim gone) {
+        if(request==null || request.Saved==null)return null;
+        var source=request.Saved.Select(WindowSource.Find(true));
+        if(source==null || gone.IsSet)return null;
+        using(var finished=new ManualResetEventSlim()) {
+            string reason=null;
+            var running=new MirrorSession(source,output,delegate(string result){reason=result;finished.Set();},request.Saved);
+            running.Start();
+            if(WaitHandle.WaitAny(new[]{finished.WaitHandle,gone.WaitHandle})==1) {
+                running.Stop();finished.Wait();
+            }
+            return gone.IsSet?"cancelled":running.Sent?reason:null;
+        }
+    }
+    static string Run(TextWriter output,bool areaMode) {
+        var input=Console.OpenStandardInput();
+        AreaRequest request=areaMode?AreaRequest.Read(input):null;
+        if(areaMode && request==null)return "cancelled";
+        var gone=new ManualResetEventSlim();
+        var parent=new Thread(new ThreadStart(delegate{
+            try {while(input.ReadByte()!=-1){}}
+            catch(IOException){}
+            gone.Set();
+            // Allow normal teardown, even if a native call is slow or stdout stalls.
+            Thread.Sleep(1500);Environment.Exit(0);
+        })){IsBackground=true,Name="Voice companion lifetime"};
+        parent.Start();
+        string result=TryReuse(request,output,gone);
+        if(result!=null)return result;
+        if(gone.IsSet)return "cancelled";
+        if(areaMode)output.WriteLine("PICKING");
+        using(var picker=new Picker(output,request))
+        using(var lifetime=new System.Windows.Forms.Timer{Interval=120}) {
+            lifetime.Tick+=delegate{if(gone.IsSet){lifetime.Stop();picker.Close();}};
+            lifetime.Start();
+            if(gone.IsSet)return "cancelled";
+            Application.Run(picker);
+            return picker.reason;
+        }
     }
     [STAThread]
     static int Main(string[] args) {
         if(args.Length==1 && args[0]=="--self-test")return Test();
-        if(args.Length!=0)return 64;
+        bool areaMode=args.Length==1 && args[0]=="--area";
+        if(args.Length!=0 && !areaMode)return 64;
         string end="failed";
         try {
             using(var writer=new StreamWriter(Console.OpenStandardOutput(),Encoding.ASCII,65536){AutoFlush=true,NewLine="\n"}) {
@@ -296,19 +358,7 @@ sealed class Picker : Form {
                     Application.EnableVisualStyles();
                     Application.SetCompatibleTextRenderingDefault(false);
                     Application.SetUnhandledExceptionMode(UnhandledExceptionMode.ThrowException);
-                    using(var picker=new Picker(writer)) {
-                        var hwnd=picker.Handle;
-                        var parent=new Thread(new ThreadStart(delegate{
-                            try {using(var input=Console.OpenStandardInput())while(input.ReadByte()!=-1){}}
-                            catch(IOException){}
-                            picker.ParentGone();
-                            Thread.Sleep(1500);
-                            Environment.Exit(0);
-                        })){IsBackground=true,Name="Voice companion lifetime"};
-                        parent.Start();
-                        Application.Run(picker);
-                        end=picker.reason;
-                    }
+                    end=Run(writer,areaMode);
                 } finally {writer.WriteLine("END "+end);}
             }
             return 0;

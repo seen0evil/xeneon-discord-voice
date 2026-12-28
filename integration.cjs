@@ -13,9 +13,11 @@ process.chdir(__dirname);
     {name:'Pip',speaking:true},{name:'Marmalade',mute:true},{name:'Poppy',stream:true},{name:'Me',self:true}
   ]},mute:false,deaf:false};
   let publish, prompt, source;
+  const areaToken=randomBytes(384).toString('base64');
+  const guardHeaders=[];
   const app=createBridge({key,clientId:'123456789012345678',emit:e=>{if(e.type==='pair')prompt=e;},
-    openMirror(){
-      source=Object.assign(new EventEmitter(),{stdout:new PassThrough(),stdin:new PassThrough(),stopped:false,kill(){this.stopped=true;}});
+    openMirror(useArea){
+      source=Object.assign(new EventEmitter(),{stdout:new PassThrough(),stdin:new PassThrough(),stopped:false,useArea,kill(){this.stopped=true;}});
       return source;
     },connect:async({onUpdate})=>{
     onUpdate(fixture);publish=onUpdate;
@@ -29,7 +31,12 @@ process.chdir(__dirname);
     const p=await c.newPage();
     const errors=[];
     p.setDefaultTimeout(5000);
-    p.on('pageerror',e=>errors.push(e.message));p.on('console',msg=>{if(msg.type()==='error') console.log(msg.text().slice(0,180));});
+    p.on('pageerror',e=>errors.push(e.message));
+    p.on('request',r=>{
+      if(!r.url().startsWith('http://127.0.0.1:'))return;
+      if(r.url().includes(areaToken)||r.url().includes(key))errors.push('Private data in URL');
+      if(r.headers()['x-mirror-area'])guardHeaders.push([new URL(r.url()).pathname,r.method()]);
+    });
     const fs=require('node:fs');
     const built=fs.readFileSync(process.argv[2]||'../outputs/Discord-Voice-Preview.html','utf8');
     assert.ok(built.includes('127.0.0.1:48632'));
@@ -76,13 +83,28 @@ process.chdir(__dirname);
         return c.toDataURL('image/jpeg',.94).split(',')[1];
       });
     },'data:image/png;base64,'+fs.readFileSync('widget/assets/race.png').toString('base64'));
-    const start=async()=>{
+    const start=async(how='manual')=>{
       const old=source;
-      await el('#controls button').nth(3).click();
-      await el('#chooseSource').click();
-      await el('#mirrorPlayer[data-state=choosing]').waitFor();
+      if(how==='change') {
+        await el('#areaOptions').click();
+        await el('#changeArea').click();
+      } else {
+        if(how==='tile')await el('#streamList .streamCard').first().click();
+        else await el('#controls button').nth(3).click();
+        if(how==='manual')await el('#chooseSource').click();
+      }
       for(let i=0;i<40 && old===source;i++)await p.waitForTimeout(50);
       assert.notEqual(source,old);
+      assert.ok(source.useArea);
+      const input=source.stdin.read().toString().trim().split(' ');
+      assert.equal(input[0],'AREA');
+      assert.match(input[1],/^[a-f0-9]{64}$/);
+      assert.equal(input[2],['saved','tile'].includes(how)?areaToken:'new');
+      assert.equal(await el('#sheet[open]').count(),0);
+      if(input[2]==='new'){
+        source.stdout.write('PICKING\n');
+        await el('#mirrorPlayer[data-state=choosing]').waitFor();
+      }
     };
     const send=jpeg=>source.stdout.write('LIVE '+jpeg+'\r\n');
     const player=el('#mirrorPlayer'), canvas=el('#mirrorCanvas');
@@ -95,6 +117,7 @@ process.chdir(__dirname);
       throw Error('Expected new canvas pixel on channel '+channel);
     };
     await start();
+    source.stdout.write('AREA '+areaToken+'\n');
     send(a);await live();await color(0);
     await canvas.evaluate(el=>{window.firstCanvas=el;});
     fixture.channel.users[0].speaking=false;
@@ -133,18 +156,68 @@ process.chdir(__dirname);
       }
       await p.locator('.sizes button').nth(1).click();
     }finally{clearInterval(tick);}
-    await el('#mirrorStop').click();await player.waitFor({state:'hidden'});await p.waitForTimeout(200);
-    assert.equal(source.stopped,true);
+    async function stop(){
+      await el('#mirrorStop').click();await player.waitFor({state:'hidden'});
+      for(let i=0;i<25 && !source.stopped;i++)await p.waitForTimeout(25);
+      assert.equal(source.stopped,true);
+    }
+    await stop();
+    await el('#areaOptions').waitFor();
+    // Reload simulates opening iCUE next time. Joining should not start capture.
+    await p.reload();
+    await f.getByText('The Library',{exact:true}).waitFor();
+    await el('#areaOptions').waitFor();
+    assert.ok(source.stopped);
+    assert.equal(await el('body').evaluate((e,token)=>e.outerHTML.includes(token),areaToken),false);
+    await p.locator('iframe').screenshot({path:'saved.png'});
+    for(const turn of [0,1]){
+      for(const size of [0,1,2,3]){
+        await p.locator('.sizes button').nth(size).click();await p.waitForTimeout(60);
+        const issues=await el('body').evaluate(()=>{
+          const a=document.getElementById('areaOptions').getBoundingClientRect();
+          const h=document.getElementById('streamHead').getBoundingClientRect();
+          const bad=[...document.querySelectorAll('#areaOptions,.action,.keyLabel')].filter(e=>e.offsetWidth && (e.scrollWidth>e.clientWidth+2||e.scrollHeight>e.clientHeight+2)).map(e=>e.id||e.className);
+          if(a.width<1 || a.right>innerWidth+1 || h.right>a.left+1 || a.top<0) bad.push('heading');
+          return bad;
+        });
+        assert.deepEqual(issues,[],JSON.stringify({turn,size,issues}));
+        if(size===0)await p.locator('iframe').screenshot({path:turn?'saved-vs.png':'saved-s.png'});
+      }
+      await p.locator('#rotate').click();
+    }
+    await p.locator('.sizes button').nth(1).click();
+    await start('saved');send(art);await live();await stop();
+    await start('tile');source.stdout.write('PICKING\n');
+    await el('#mirrorPlayer[data-state=choosing]').waitFor();
+    source.stdout.write('END cancelled\n');await player.waitFor({state:'hidden'});
+    await el('#areaOptions').waitFor();
+    await start('change');
+    source.stdout.write('AREA clear\n');
+    send(b);await live();await stop();
+    await el('#areaOptions').waitFor({state:'hidden'});
+    await start();source.stdout.write('AREA '+areaToken+'\n');send(a);await live();await stop();
+    await el('#areaOptions').click();
+    await p.locator('iframe').screenshot({path:'options.png'});
+    await el('#forgetArea').click();
+    await el('#areaOptions').waitFor({state:'hidden'});
+    assert.ok(!await el('body').evaluate((e,token)=>JSON.stringify(localStorage).includes(token),areaToken));
     // Discord frequently omits the optional stream flag. Playback still works.
     fixture.channel.users[2].stream=false;publish(fixture);
     await el('#streamList .emptyStream').waitFor();
-    await start();send(art);await live();
+    await start();source.stdout.write('AREA '+areaToken+'\n');send(art);await live();await stop();
+    await start('saved');send(art);await live();
     await p.waitForTimeout(200);
     await p.locator('iframe').screenshot({path:'inside-no-flag.png'});
     fixture.channel.name='Test switch';fixture.channel.id='323456789012345678';publish(fixture);
     assert.equal(source.stopped,true);
     await f.getByText('Test switch',{exact:true}).waitFor();
     await player.waitFor({state:'hidden'});
+    await el('#areaOptions').waitFor({state:'hidden'});
+    const before=source;await el('#controls button').nth(3).click();
+    await el('#chooseSource').waitFor();
+    assert.equal(source,before);await el('#close').click();
+    assert.equal(guardHeaders.length,7);
+    assert.ok(guardHeaders.every(([url,verb])=>url==='/watch' && verb==='POST'));
     fixture.channel=null;publish(fixture);
     await f.getByText('Join a voice channel',{exact:true}).waitFor();
     assert.equal(await el('#controls button:disabled').count(),4);

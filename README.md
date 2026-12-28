@@ -1,4 +1,4 @@
-# Discord Voice 0.3.0 source
+# Discord Voice 0.4.0 source
 
 Normal use needs the supplied files, Discord Desktop, iCUE and Node.js 22 or newer. **Setup.md** in the parent folder covers installation. The editable widget and artwork are under **widget**. The signed-in Discord account and user configuration are not needed for any of these tests.
 
@@ -34,6 +34,8 @@ node integration.cjs ../Discord-Voice-Preview.html
 
 ## Data flow
 
-The tray supplies settings to the Node child over redirected pipes. A paired widget begins a mirror session with a new per-view ID. StreamMirror opens on the regular screen and enumerates Discord windows. After a user chooses Preview window, Windows Graphics Capture supplies pixels for the local crop UI. Only after Show in widget does the picker emit JPEG frames through its pipe. The bridge retains the newest pending frame. The authenticated widget fetches and decodes one image at a time into a canvas.
+The tray supplies settings to the Node child over redirected pipes. A paired widget begins a mirror session with a new per-view ID. On a manual request the user chooses a Discord window, previews it, then opts into saving a crop. On Show in widget the picker sends the result and JPEG frames through its pipe. The bridge retains the newest pending frame. The authenticated widget fetches and decodes one image at a time into a canvas.
+
+**Remembered areas.** A current widget uses X-Mirror-Area on the start request with the value new for a manual selection or the saved Windows-protected record to try reuse. Older widgets use the manual path. The bridge supplies a context derived from the pairing and active channel over stdin. The picker protects crop metadata with Windows DPAPI for the current user. It can return an opaque record or clear it on the first delivered frame. The widget stores up to ten records by channel in local storage. On another Watch tap, a unique matching window with the required dimensions, DPI and identity can go straight to the saved crop. Ambiguous, stale and unrecognized sources fall back to manual selection. The helper does not determine who is playing in the rectangle.
 
 The frame endpoint accepts the pairing key and session ID in headers. The app never puts them in a URL. On pause the bridge clears the pending image and the widget clears its canvas. The mirror ends on stop, lost ownership, source closure, substantive title or size changes, call changes, inactivity or companion exit. The widget uses its normal loopback permission. No display capture permission, external media server or FFmpeg is needed.

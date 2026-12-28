@@ -224,10 +224,17 @@ dialog ol{padding-left:2.6rem;line-height:1.85}
 .emptyStream svg{width:3.9rem;height:3.9rem;color:#a9a6ff}
 .watchIntro{display:flex;gap:1.65rem;align-items:center;margin:.45rem auto 1.55rem}
 .watchIntro>span{display:grid;place-items:center;flex:0 0 6.15rem;height:6.15rem;border-radius:1.65rem;color:#c0bfff;background:#393861}
+.watchIntro>div{min-width:0}
 .watchIntro svg{height:3.15rem;width:3.15rem}
 .watchIntro b{font-size:1.92rem;line-height:1.35}
 .watchIntro p{margin-top:.35rem}
 .watchActions button{flex:1}
+.areaHint strong{color:#d3d1ff;font-weight:650}
+#areaOptions{width:auto;min-height:4.2rem;border-radius:1.2rem;margin-right:0;padding:0 1rem 0 1.25rem;gap:.35rem;background:#323155;color:#d3d0ff;font-size:1.5rem;font-weight:640;white-space:nowrap}
+#areaOptions svg{width:1.75rem;height:1.75rem}
+#forgetArea{color:#ffb2c0}
+#mirrorPlayer[data-state=matching] #mirrorGlyph svg{animation:matchArea 1.15s ease-in-out infinite alternate}
+@keyframes matchArea{from{transform:scale(.78);opacity:.65}to{transform:scale(1);opacity:1}}
 /* The player stays mounted while the call roster is updated. In the inline view
    its buttons sit in the section heading, leaving every video pixel visible. */
 #mirrorPlayer{flex:1;position:relative;min-height:0;min-width:0}
@@ -257,6 +264,9 @@ dialog ol{padding-left:2.6rem;line-height:1.85}
 #mirrorPlayer.expanded #mirrorMessage strong{font-size:2.65rem}
 #mirrorPlayer[data-state=live] #mirrorFlag:before,#streams:has([data-state=live]) #streamHead:before{content:"";display:inline-block;width:.95rem;height:.95rem;background:#ff4f73;border-radius:50%;margin-right:.55rem}
 @media(min-aspect-ratio:8/5) and (aspect-ratio < 3/1){
+  #areaOptions{min-height:3.55rem;font-size:1.45rem;padding-inline:1rem .7rem}
+  #sheet:has(.areaHint) .watchIntro{margin:.1rem 0 1rem}
+  #sheet:has(.areaHint) .areaHint{margin-top:.45rem}
   #mirrorTools{bottom:calc(100% + .2rem);gap:.55rem}
   #mirrorTools button{height:3.6rem}
   #mirrorExpand{width:3.8rem}

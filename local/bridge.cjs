@@ -101,7 +101,7 @@ function launch(filename, args) {
 // Return only the fields the voice panel needs. Nothing else from RPC is exposed.
 function snapshot({ channel, mute, deaf }) {
   return {
-    connected: true, mirror: true, mute: Boolean(mute), deaf: Boolean(deaf),
+    connected: true, mirror: true, mirrorArea: true, mute: Boolean(mute), deaf: Boolean(deaf),
     channel: !channel ? null : {
       id: String(channel.id), name: String(channel.name), guildId: channel.guildId ? String(channel.guildId) : null,
       users: channel.users.map(u => ({
@@ -117,7 +117,7 @@ function createBridge({ key, clientId, connect, runHelper = launch, openMirror, 
     throw new Error('Invalid local settings');
   }
   const pair = pairing(key, emit, time);
-  const mirror = createMirror({time, emit, openMirror});
+  const mirror = createMirror({key, time, emit, openMirror});
   const expected = Buffer.from(key, 'ascii');
   let state = offline('Open Discord and approve the voice connection.');
   let session, pending, closed = false, connecting = false, generation = 0, retryTimer;
@@ -177,10 +177,10 @@ function createBridge({ key, clientId, connect, runHelper = launch, openMirror, 
     // Pairing requires explicit approval in the tray. All other routes
     // require the secret key, including read-only requests. No cookies.
     res.setHeader('Access-Control-Allow-Origin', '*');
-    res.setHeader('Access-Control-Expose-Headers', 'X-Mirror-State');
+    res.setHeader('Access-Control-Expose-Headers', 'X-Mirror-State, X-Mirror-Area');
     if (req.method === 'OPTIONS') {
       res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
-      res.setHeader('Access-Control-Allow-Headers', 'X-Voice-Key, X-Voice-Request, X-Mirror-Id, Content-Type');
+      res.setHeader('Access-Control-Allow-Headers', 'X-Voice-Key, X-Voice-Request, X-Mirror-Id, X-Mirror-Area, Content-Type');
       res.setHeader('Access-Control-Allow-Private-Network', 'true');
       res.setHeader('Access-Control-Max-Age', '600');
       return reply(204);

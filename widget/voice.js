@@ -23,6 +23,25 @@
     try { localStorage.setItem(key(),JSON.stringify({...read(),...props})); return true; }
     catch { notify('Storage unavailable. Changes last until the widget closes.'); return false; }
   }
+  // Save only opaque, channel-scoped crop records. Never save image pixels,
+  // window titles or a pending picker selection. Most recently used comes first.
+  function areaRecords() {
+    const records=read().mirrorAreas;
+    return Array.isArray(records)?records.filter(r=>typeof r?.channel==='string' && r.channel.length>0 &&
+      r.channel.length<=128 && link.validArea(r.token)).slice(0,10):[];
+  }
+  function savedArea() {
+    const channel=call?.channel?.id;
+    if(mode!=='call' || !channel || !call.mirrorArea || key()!==activeScope) return '';
+    return areaRecords().find(r=>r.channel===channel)?.token || '';
+  }
+  function storeArea(scope,channel,token) {
+    if(scope!==key() || scope!==activeScope || mode!=='call' || !channel || channel.length>128 ||
+        channel!==call?.channel?.id || (token && !link.validArea(token))) return false;
+    const records=areaRecords().filter(r=>r.channel!==channel);
+    if(token) records.unshift({channel,token});
+    return save({mirrorAreas:records.length?records.slice(0,10):undefined});
+  }
   const validId = id => typeof id==='string' && /^[1-9]\d{15,19}$/.test(id);
   function parseSource(value) {
     const str=String(value||'').trim();
@@ -283,6 +302,8 @@
     // Keep the active canvas and its backing store intact across voice events.
     if(watching()) return;
     const list=$('streamList'), oldScroll=list.scrollTop;
+    const saved=!!savedArea();
+    $('areaOptions').hidden=!saved;
     const streams=(room()?.users||[]).filter(u=>u.self&&demo()?sim.share:u.stream);
     $('streamHead').textContent=streams.length?'Streams · '+streams.length:'Streams';
     list.replaceChildren();
@@ -300,13 +321,13 @@
         const name=make('span','streamLabel');
         name.append(avatar,make('span','truncate',user.self?'Your screen':user.name));
         tile.append(badge,play,name);
-        tile.title=demo()?(user.self?'Your stream':'Preview stream'):'Watch in Streams';
+        tile.title=demo()?(user.self?'Your stream':'Preview stream'):saved?'Watch saved area':'Watch in Streams';
         tile.onclick=()=>demo()?toggleDemo(user.self?2:3):showWatch();
         list.append(tile);
       }
       if(!streams.length) {
         const none=make('button','streamCard emptyStream');
-        none.innerHTML=icon('monitor-play')+'<span>Watch a Discord stream</span>';
+        none.innerHTML=icon('monitor-play')+'<span>'+(saved?'Watch saved area':'Watch a Discord stream')+'</span>';
         none.onclick=showWatch;list.append(none);
       }
     }
@@ -335,9 +356,10 @@
     if(live) return;
     // Clear the old window's pixels immediately on pause or a source change.
     canvas.width=canvas.height=1;
-    $('mirrorGlyph').innerHTML=icon(paused?'pause':state==='choosing'?'monitor':'waves');
-    $('mirrorTitle').textContent=paused?'Stream paused':state==='choosing'?'Choose a window':'Waiting for video';
-    $('mirrorStatus').textContent=paused?'Restore your Discord window.':state==='choosing'?
+    const matching=state==='matching';
+    $('mirrorGlyph').innerHTML=icon(paused?'pause':matching?'maximize-2':state==='choosing'?'monitor':'waves');
+    $('mirrorTitle').textContent=paused?'Stream paused':matching?'Finding saved area':state==='choosing'?'Choose a window':'Waiting for video';
+    $('mirrorStatus').textContent=paused?'Restore your Discord window.':matching?'Keep Discord open on this PC.':state==='choosing'?
       'Select Discord on your main screen.':'Keep Discord open on this PC.';
   }
   function finishMirror(message) {
@@ -352,17 +374,26 @@
     }
     if(message) notify(message);
   }
-  function beginMirror() {
+  function beginMirror(restore=false) {
     if(mode!=='call' || !call?.channel || call.mirror!==true || watching()) return;
-    close();
+    const scope=key(), channel=call.channel.id, owner=localKey;
+    const area=restore?savedArea():'';
+    if(restore && !area) return showWatch();
+    if($('sheet').open) close();
+    $('notice').hidden=true;
     const context=canvas.getContext('2d',{alpha:false});
     if(!context) return notify('Canvas playback is unavailable. Update iCUE and try again.');
     $('streamList').hidden=true;
+    $('areaOptions').hidden=true;
     player.hidden=false;
     expandMirror(false);
-    mirrorStatus('choosing');
+    mirrorStatus(area?'matching':'choosing');
     drawControls();
     link.watch({
+      area,
+      remember(token) {
+        if(owner===localKey && watching()) storeArea(scope,channel,token);
+      },
       status:mirrorStatus,
       frame(bitmap) {
         if(bitmap.width!==canvas.width || bitmap.height!==canvas.height) {
@@ -384,15 +415,37 @@
       $('dismissWatch').onclick=close;
       return;
     }
+    if(savedArea()) return beginMirror(true);
     const body=dialog('Watch in Streams','watch');
     body.innerHTML='<div class="watchIntro"><span>'+icon('monitor-play')+'</span><div><b>Play the stream in Discord first.</b>'+
       '<p>Use your main Discord window. No pop-out needed.</p></div></div>'+
-      '<p>On your main screen, choose the Discord window. Drag to crop the video or show the whole window here. Audio stays in Discord.</p>'+
+      '<p>Choose Discord on your main screen and drag to crop the video. Audio stays in Discord.</p>'+
+      (call.mirrorArea?'<p class="areaHint">Select <strong>Remember this area</strong> in Windows to watch with one tap next time you’re in this channel.</p>':'')+
       '<div class="row watchActions"><button class="secondary" id="callOpen">Open Discord</button>'+
       '<button class="primary" id="chooseSource">Choose window</button></div>';
     $('callOpen').onclick=()=>localAction('call');
-    $('chooseSource').onclick=beginMirror;
+    $('chooseSource').onclick=()=>beginMirror();
   }
+  $('areaOptions').onclick=()=>{
+    if(watching() || !savedArea()) return;
+    const scope=key(), channel=call.channel.id;
+    const body=dialog('Saved area','watch');
+    body.innerHTML='<div class="watchIntro"><span>'+icon('maximize-2')+'</span><div><b>One-tap Watch</b><p id="areaChannel" class="truncate"></p></div></div>'+
+      '<p>Watch shows the same part of Discord each time. Check that the stream is still in that spot before you tap.</p>'+
+      '<div class="row watchActions"><button class="secondary" id="forgetArea">Forget area</button>'+
+      '<button class="primary" id="changeArea">Change area</button></div>';
+    $('areaChannel').textContent=call.channel.name;
+    $('forgetArea').onclick=()=>{
+      close();
+      if(storeArea(scope,channel,'')) {
+        drawStreams();drawControls();
+        notify('Saved area removed for this channel.');
+      }
+    };
+    $('changeArea').onclick=()=>{
+      if(scope===key() && channel===call?.channel?.id) beginMirror();
+    };
+  };
   $('mirrorViewport').onclick=$('mirrorExpand').onclick=()=>expandMirror(!player.classList.contains('expanded'));
   $('mirrorStop').onclick=()=>link.stopMirror();
   document.addEventListener('keydown',e=>{
@@ -484,7 +537,7 @@
       btn.disabled=personal && !call?.channel;
       btn.className='action'+(on?' on':'')+(i===3 && (hasStream||!demo())?' watch':'')+(needsSetup?' unsynced':'');
       if(demo() || (personal && i<2)) btn.setAttribute('aria-pressed',String(on)); else btn.removeAttribute('aria-pressed');
-      const label=follow?'Follow my call':on?names[i]:controls[i];
+      const label=follow?'Follow my call':on?names[i]:personal && i===3 && savedArea()?'Watch saved area':controls[i];
       btn.title=demo()?label+' · Demo':personal || follow?label:state.ready?'Send key '+(i+1):state.status;
       const glyph=make('span','glyph'); glyph.innerHTML=icon(follow?'radio':on?onIcons[i]:buttons[i]);
       if(hasIcon) {
@@ -578,7 +631,7 @@
       },
       approved(value) {
         if(!visible()) return;
-        const saved=save({pairedKey:value,view:'call'});
+        const saved=save({pairedKey:value,view:'call',...(read().pairedKey!==value?{mirrorAreas:undefined}:{})});
         changeMode('call',value);
         notify(saved?'Paired with this PC':'Paired for this session. Storage is unavailable.');
       },
@@ -622,11 +675,12 @@
       $('forgetPC').hidden=false;
       $('forgetPC').onclick=()=>{
         const disconnect=mode==='call' && !nativeKey && localKey===paired;
-        if(!save({pairedKey:undefined,...(saved.view==='call'?{view:'demo'}:{})})) {
+        if(!save({pairedKey:undefined,mirrorAreas:undefined,...(saved.view==='call'?{view:'demo'}:{})})) {
           $('followHint').textContent='Storage unavailable. Couldn’t remove the saved key.';
           return;
         }
         if(disconnect) changeMode('demo');
+        else if(mode==='call') {link.stopMirror();render();}
         showSettings();
         if(!nativeKey) $('followHint').textContent='Pairing removed from this widget.';
       };

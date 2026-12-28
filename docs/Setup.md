@@ -1,6 +1,8 @@
 # Discord Voice for XENEON EDGE
 
-**0.3.0 · Windows x64 · iCUE 5.54 or later**
+**0.4.0 · Windows x64 · iCUE 5.54 or later**
+
+You can save a video crop once per voice channel. The next time you play a stream in the same spot in Discord, tap **Watch saved area** on the EDGE. The preview appears inside **Streams** without moving any window. Joining a call alone never starts the mirror.
 
 ## Update from an earlier version
 
@@ -8,21 +10,29 @@
 2. Keep the new folder together and open [Discord Voice.exe](Discord%20Voice.exe). It uses your saved application ID and pairing key. Turn on **Start with Windows** again if you want it. No console window is needed.
 3. Click **Open iCUE widget** to import the [new widget](Discord-Voice.icuewidget). Use the updated Discord Voice on your EDGE. If it starts in Demo, tap the gear and choose **View call** or **Pair with PC**. For a pairing request, approve only if the six digits match in both places.
 
-Both the widget and Windows companion need version 0.3.0 for the embedded preview. Seeing **Check streams in Discord** or **Move pop-out** means the old widget is still active. Seeing **Update companion** means the old Windows app is still running.
+Use version 0.4.0 of both the companion and widget to save a crop. Version 0.3.0 still uses the manual picker. The app cannot recover a crop made in that version.
 
-## Watch inside Streams
+## Save the video area once
 
 1. Open your current call on your regular monitor in Discord Desktop. Select the person sharing and start **Watch Stream** in Discord. Set the window to the size you want to keep.
 2. On the EDGE tap **Watch stream** or the tile under **Streams**, then **Choose window**. This works even if Discord does not report a streamer’s name.
-3. On your regular monitor select the Discord window and click **Preview window**. Drag a box around the video to keep the channel list and chat out of the picture. **Reset crop** returns to the whole selected window. Check the preview, then click **Show in widget**.
-4. Tap the video to fill the widget. Tap again to return to the call controls. **Stop** or the tray menu’s **Stop stream preview** ends the mirror. To stop watching or change the stream itself, use Discord.
+3. On your regular monitor select the Discord window and click **Preview window**. Drag a box around the video, leaving out the channel list and chat. Check **Remember this area** and click **Show in widget**. Wait for the picture to appear. The option only works with a crop smaller than the full window and a recognized Discord installation.
+4. Tap the video to fill the widget. Tap it again to return to the call controls. **Stop** or the tray menu’s **Stop stream preview** ends the mirror and keeps your saved crop. To stop watching or change the stream itself, use Discord.
+
+## Next time
+
+Start the stream in Discord. Check that the video is in the same spot, then tap **Watch saved area** or the stream tile. Tapping a tile mirrors the saved area regardless of whose name is on the tile. To switch streamers, switch the video in Discord.
+
+- After stopping, tap **Saved area** beside **Streams**. Choose **Change area** to replace the crop or **Forget area** to remove it. When replacing a crop, check **Remember this area** again to save the new one. Leaving it unchecked and showing a new picture clears the previous selection for this channel.
+- If the companion cannot identify exactly one matching Discord window, it opens the picker. Changes to the window title, size, display scaling or Discord edition can require a new selection. For best results, keep the Discord window maximized on the same monitor, with the same panels open.
+- This widget remembers up to ten recently used voice channels on this PC. Local storage holds each channel ID and an encrypted record of the crop, dimensions and window identity. Windows protects each record for your user account. The app also checks the pairing and current channel. Saved areas contain no video frames. **Forget this PC** clears the widget’s saved areas along with its pairing.
 
 You can keep iCUE on the entire EDGE. No other window needs to be placed over the widget. Discord handles the original stream and its audio. This version sends a local preview up to 960 × 540 at about 10 frames per second. [Discord’s RPC commands](https://docs.discord.com/developers/topics/rpc#commands-and-events) expose no documented playback URL. Its optional [voice state flag](https://docs.discord.com/developers/resources/voice#voice-state-object) only indicates that someone is streaming.
 
 **What is visible** — Windows captures the selected Discord window for the local preview. Only the area you approve goes to the widget. Anything that later appears inside that rectangle can show up, including messages, notifications and overlays. The crop stays in one place. It cannot recognize when the video ends. Stop the preview before switching views or opening private content. Nothing is recorded to disk by the mirror. Windows may outline the source window during capture.
 
 - Leave the source window open and playing. You can try placing your game in front of it. Minimizing Discord pauses the preview. If Discord stops rendering in the background, bring it back into view.
-- Leaving the call, changing voice channels, closing or resizing the source window, or a significant window title change ends the preview. If polling stops for 10 seconds, the companion ends capture. Each new session asks you to select the source again.
+- Leaving the call, changing voice channels, closing or resizing the source window, or a significant window title change ends the preview. If polling stops for 10 seconds, the companion ends capture.
 - If the picker shows no windows, restore Discord Desktop and press **Refresh**. On a blank or frozen picture, check that video is playing in the selected area. Stop and reselect the area. Protected content, restricted Windows sessions or GPU limitations can prevent capture. The picker uses [Windows Graphics Capture](https://learn.microsoft.com/en-us/windows/apps/develop/media-authoring-processing/screen-capture) on Windows 10 version 2004 or newer or Windows 11. It needs a D3D11 graphics device.
 
 ## First-time setup

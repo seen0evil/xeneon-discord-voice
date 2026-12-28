@@ -16,8 +16,8 @@ using System.Reflection;
 
 [assembly: AssemblyTitle("Discord Voice for XENEON EDGE")]
 [assembly: AssemblyDescription("Personal call companion")]
-[assembly: AssemblyVersion("0.3.0.0")]
-[assembly: AssemblyFileVersion("0.3.0.0")]
+[assembly: AssemblyVersion("0.4.0.0")]
+[assembly: AssemblyFileVersion("0.4.0.0")]
 
 sealed class Setup {
     public string clientId {get;set;}
@@ -344,7 +344,7 @@ sealed class VoiceTray : Form {
                 var value=data["state"];
                 stopMirror.Enabled=value!="off";
                 icon.Text="Discord Voice · "+(value=="off"?phase:
-                    value=="choosing"?"Choosing stream area":value=="paused"?"Preview paused":"Stream preview active");
+                    value=="matching"?"Matching saved area":value=="choosing"?"Choosing stream area":value=="paused"?"Preview paused":"Stream preview active");
             }
             if(type=="pair")PairPage(data["id"],data["code"]);
             if(type=="pairEnded") {

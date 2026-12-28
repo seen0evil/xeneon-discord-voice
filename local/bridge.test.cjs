@@ -93,6 +93,7 @@ test('preflight, origin, host, pairing, method and exact routes', async t => {
   assert.equal(pre.headers['access-control-allow-credentials'], undefined);
   assert.equal((await send('/state', 'GET', { Host: 'external.example', 'X-Voice-Key': key })).code, 403);
   assert.match(pre.headers['access-control-allow-headers'], /X-Mirror-Id/i);
+  assert.match(pre.headers['access-control-allow-headers'], /X-Mirror-Area/i);
   for (const route of ['/state','/mute','/deafen','/call','/share','/watch','/watch/stop','/frame']) {
     const method = route === '/state' || route === '/frame' ? 'GET' : 'POST';
     const a = await send(route, method, { Cookie: 'key=' + key });
@@ -324,14 +325,15 @@ const frame = n => Buffer.from([0xff,0xd8,n,0xff,0xd9]);
 const packet = n => 'LIVE '+frame(n).toString('base64')+'\r\n';
 async function captureTest(t) {
   const opened=[], output=[], time=timeMachine();
-  const app=await fake(t,null,{time, emit:e=>output.push(e), openMirror() {
+  const app=await fake(t,null,{time, emit:e=>output.push(e), openMirror(useArea) {
     const child=Object.assign(new EventEmitter(), {
-      stdout:new PassThrough(),stdin:new PassThrough(), killed:false,kill(){this.killed=true;}
+      stdout:new PassThrough(),stdin:new PassThrough(),useArea,killed:false,kill(){this.killed=true;}
     });
     opened.push(child);
     return child;
   }});
   return {...app,opened,output,time,watch: (id=first)=>app.send('/watch','POST',mirrorHeaders(id)),
+    area:(value='new',id=first)=>app.send('/watch','POST',{...mirrorHeaders(id),'X-Mirror-Area':value}),
     frame: (id=first)=>app.send('/frame','GET',mirrorHeaders(id)),
     stop: (id=first)=>app.send('/watch/stop','POST',mirrorHeaders(id))};
 }
@@ -438,5 +440,78 @@ test('invalid or oversized pipe output and cancelled dialog never send video', a
   await a.watch();
   a.opened.at(-1).stdout.write('END cancelled\r\n');
   assert.match((await a.frame()).body.error,/cancelled/);
+});
+const savedCrop = Buffer.alloc(430, 249).toString('base64');
+test('area setup is opt-in, returns the protected selection on the first delivered frame only', async t=>{
+  const a=await captureTest(t);
+  assert.equal((await a.send('/state')).body.mirrorArea,true);
+  assert.equal((await a.watch()).code,200);
+  assert.equal(a.opened[0].useArea,false);
+  assert.equal(a.opened[0].stdin.read(),null);
+  await a.stop();
+  assert.equal((await a.area('new',other)).code,200);
+  const helper=a.opened.at(-1);
+  assert.equal(helper.useArea,true);
+  assert.match(helper.stdin.read().toString(),/^AREA [a-f0-9]{64} new\n$/);
+  helper.stdout.write('PICKING\nAREA '+savedCrop+'\n');
+  assert.equal((await a.frame(other)).headers['x-mirror-area'],undefined);
+  helper.stdout.write(packet(1)+packet(2));
+  assert.equal((await a.frame()).code,410);
+  assert.ok(!JSON.stringify(await a.send('/state')).includes(savedCrop));
+  const firstFrame=await a.frame(other);
+  assert.deepEqual(firstFrame.body,frame(2));
+  assert.equal(firstFrame.headers['x-mirror-area'],savedCrop);
+  assert.match(firstFrame.headers['access-control-expose-headers'],/X-Mirror-Area/);
+  helper.stdout.write(packet(3));
+  assert.equal((await a.frame(other)).headers['x-mirror-area'],undefined);
+  assert.ok(!JSON.stringify(a.output).includes(savedCrop));
+});
+test('saved area is bound to this channel and pairing across calls, no auto launch on join',async t=>{
+  const a=await captureTest(t);
+  const context=async id=>{
+    assert.equal((await a.area(savedCrop,id)).code,200);
+    const child=a.opened.at(-1);
+    const input=child.stdin.read().toString().trim().split(' ');
+    assert.deepEqual([input[0],input[2]],['AREA',savedCrop]);
+    assert.match(input[1],/^[a-f0-9]{64}$/);
+    assert.ok(!input[1].includes(key));
+    assert.equal((await a.frame(id)).headers['x-mirror-state'],'matching');
+    child.stdout.write(packet(7));
+    assert.equal((await a.frame(id)).headers['x-mirror-state'],'live');
+    return input[1];
+  };
+  const one=await context(first);
+  a.events.onUpdate({...a.state,channel:null});
+  a.events.onUpdate(a.state);
+  assert.equal(a.opened.length,1);
+  assert.equal(await context(other),one);
+  a.events.onUpdate({...a.state,channel:{...a.state.channel,id:'3'}});
+  assert.equal(a.opened.length,2);
+  assert.notEqual(await context(first),one);
+  await a.stop(first);
+  const child=Object.assign(new EventEmitter(),{stdin:new PassThrough(),stdout:new PassThrough(),kill(){}});
+  const b=await fake(t,null,{key:'a'.repeat(20),openMirror:()=>child});
+  await b.send('/watch','POST',{...mirrorHeaders(other),'X-Voice-Key':'a'.repeat(20),'X-Mirror-Area':savedCrop});
+  assert.notEqual(child.stdin.read().toString().split(' ')[1],one);
+});
+test('a picker fallback can clear the saved area, and invalid or mixed requests fail closed',async t=>{
+  const a=await captureTest(t);
+  for(const invalid of ['../odd','too long','A'.repeat(2052),'=aA==','new, new','abc?!']){
+    assert.equal((await a.area(invalid)).code,400);
+  }
+  assert.equal(a.opened.length,0);
+  await a.area(savedCrop);
+  const child=a.opened.at(-1);
+  child.stdout.write('PICKING\n');
+  assert.equal((await a.frame()).headers['x-mirror-state'],'choosing');
+  child.stdout.write('AREA clear\n'+packet(2));
+  assert.equal((await a.frame()).headers['x-mirror-area'],'clear');
+  await a.stop();
+  await a.area('new',other);
+  a.opened.at(-1).stdout.write('AREA bad|token\n'+packet(3));
+  assert.equal((await a.frame(other)).code,410);
+  await a.area();
+  a.opened.at(-1).stdout.write('AREA '+savedCrop+'\nAREA clear\n'+packet(3));
+  assert.equal((await a.frame()).code,410);
 });
 

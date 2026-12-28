@@ -1,11 +1,11 @@
 'use strict';
 const path = require('node:path');
 const {spawn} = require('node:child_process');
-const {timingSafeEqual} = require('node:crypto');
+const {timingSafeEqual, createHmac} = require('node:crypto');
 
-function launchMirror() {
+function launchMirror(useArea) {
   // Fixed sibling GUI app, no URL, token, HWND or command from HTTP.
-  return spawn(path.join(__dirname, 'StreamMirror.exe'), [], {
+  return spawn(path.join(__dirname, 'StreamMirror.exe'), useArea ? ['--area'] : [], {
     shell: false, cwd: __dirname, stdio: ['pipe','pipe','ignore']
   });
 }
@@ -22,17 +22,22 @@ const reasons = new Map([
   ['missing','Check the StreamMirror.exe and StreamCapture.dll files.']
 ]);
 const validId = id => typeof id === 'string' && /^[0-9a-f]{32}$/.test(id);
+// The native picker alone understands a saved selection. The bridge transports
+// only a bounded, canonical, opaque Windows-protected blob. No geometry or HWND.
+const validArea = s => typeof s === 'string' && s.length > 0 && s.length <= 2048 &&
+  /^[A-Za-z0-9+/]+={0,2}$/.test(s) && Buffer.from(s,'base64').toString('base64') === s;
 const matches = (id, entry) => !!entry && timingSafeEqual(Buffer.from(id,'hex'), entry.id);
 
 // One owner, one source and at most one undelivered frame. Early picker
 // previews never enter this process. A newly approved window gets a new ID.
-function createMirror({time, emit, openMirror = launchMirror}) {
+function createMirror({key, time, emit, openMirror = launchMirror}) {
   let active = null, last = null;
   function end(m, reason) {
     if (!m || m !== active) return;
     active = null;
     last = {id:m.id, reason:reasons.get(reason) || reasons.get('failed')};
     m.frame = null;
+    m.approval = null;
     m.pending = '';
     time.cancel(m.idle);
     time.cancel(m.deadline);
@@ -46,12 +51,24 @@ function createMirror({time, emit, openMirror = launchMirror}) {
   }
   function update(m, state) {
     if (m.state === state) return;
-    if (state !== 'choosing') time.cancel(m.deadline);
+    if (state === 'live' || state === 'paused') time.cancel(m.deadline);
     m.state = state;
     emit({type:'mirror', state});
   }
   function line(m, s) {
     if (s.startsWith('END ')) return end(m, s.slice(4));
+    if (m.useArea && (m.state === 'matching' || m.state === 'choosing')) {
+      if (s === 'PICKING') {
+        update(m,'choosing');
+        return;
+      }
+      if (s.startsWith('AREA ')) {
+        const result = s.slice(5);
+        if (m.approval || (result !== 'clear' && !validArea(result))) return end(m,'failed');
+        m.approval = result;
+        return;
+      }
+    }
     if (s === 'PAUSED') {
       m.frame = null;
       update(m, 'paused');
@@ -64,13 +81,17 @@ function createMirror({time, emit, openMirror = launchMirror}) {
     m.frame = bytes;
     update(m,'live');
   }
-  function start(id, channelId, reply) {
+  function start(id, channelId, area, reply) {
     if (active) return reply(409,{error:'Stop the current preview first.'});
     if (matches(id,last)) return reply(409,{error:'Please start a new preview.'});
+    const useArea = area !== undefined;
+    if (useArea && area !== 'new' && !validArea(area)) {
+      return reply(400,{error:'Choose a new stream area.'});
+    }
     let child;
-    try { child = openMirror(); }
+    try { child = openMirror(useArea); }
     catch { return reply(503,{error:reasons.get('missing')}); }
-    const m = active = {id:Buffer.from(id, 'hex'),child,channelId,frame:null,pending:''};
+    const m = active = {id:Buffer.from(id, 'hex'),child,channelId,useArea,frame:null,pending:''};
     child.once('error', () => end(m,'missing'));
     child.once('close', () => end(m,'closed'));
     child.stdout.on('error', () => end(m,'failed'));
@@ -89,7 +110,14 @@ function createMirror({time, emit, openMirror = launchMirror}) {
     });
     touch(m);
     m.deadline = time.after(() => end(m,'timeout'),180000);
-    update(m, 'choosing');
+    update(m, useArea && area !== 'new' ? 'matching' : 'choosing');
+    if (useArea) {
+      // Bind reuse to this pairing and the current RPC channel. Neither the
+      // channel ID nor the pairing key is made available to the capture helper.
+      const context = createHmac('sha256', key).update('DiscordVoice/area/v1/'+channelId).digest('hex');
+      try { child.stdin.write('AREA '+context+' '+area+'\n','ascii'); }
+      catch { end(m,'failed');return reply(503,{error:reasons.get('failed')}); }
+    }
     reply(200,{status:'choosing'});
   }
   function request(req,res,reply,channelId) {
@@ -97,7 +125,7 @@ function createMirror({time, emit, openMirror = launchMirror}) {
     if (req.method !== (req.url === '/frame' ? 'GET' : 'POST')) return reply(405,{error:'Method not allowed.'});
     if (req.url === '/watch' && !channelId) return reply(409,{error:'Join a Discord voice channel first.'});
     if (!validId(id)) return reply(403,{error:'Update the Discord Voice widget and companion.'});
-    if (req.url === '/watch') return start(id,channelId,reply);
+    if (req.url === '/watch') return start(id,channelId,req.headers['x-mirror-area'],reply);
     const m = active;
     if (!matches(id,m)) return reply(410,{error:matches(id,last) ? last.reason : reasons.get('stopped')});
     if (req.url === '/watch/stop') {
@@ -109,6 +137,10 @@ function createMirror({time, emit, openMirror = launchMirror}) {
     if (!m.frame) return reply(204);
     const frame = m.frame;
     m.frame = null;
+    if (m.approval) {
+      res.setHeader('X-Mirror-Area',m.approval);
+      m.approval = null;
+    }
     res.writeHead(200,{'Content-Type':'image/jpeg','Content-Length':frame.length});
     res.end(frame);
   }
