@@ -5,7 +5,30 @@ const assert = require('node:assert/strict');
 const http = require('node:http');
 const path = require('node:path');
 const { once } = require('node:events');
-const { createBridge } = require('./bridge.cjs');
+const { PassThrough } = require('node:stream');
+const { createBridge, runTray } = require('./bridge.cjs');
+test('tray leaves an older listener alone, then reuses its port once released',async t=>{
+  const previous=http.createServer();
+  previous.listen(0,'127.0.0.1');await once(previous,'listening');
+  const port=previous.address().port;
+  const input=new PassThrough(),output=new PassThrough(),events=[];
+  let attempts=0;
+  output.on('data',chunk=>events.push(JSON.parse(chunk.toString('utf8'))));
+  const getBridge=runTray({input,output,finish:()=>{},port,busyDelay:50,
+    async connect(options){++attempts;assert.ok(options.silent);return {close(){}};}
+  });
+  t.after(()=>{input.end();previous.close();});
+  const pending=once(output,'data');
+  input.write(JSON.stringify({key,clientId,silent:true})+'\n');
+  await pending;
+  assert.equal(events[0].state,'busy');
+  assert.equal(attempts,0);assert.equal(previous.listening,true);
+  previous.close();
+  await once(getBridge().server,'listening');
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(attempts,1);assert.equal(events.at(-1).state,'connected');
+  input.write('{"cmd":"stop"}\n');
+});
 const key = '1234567890abcdef1234';
 const clientId = '123456789012345678';
 const voice = () => ({
@@ -14,10 +37,10 @@ const voice = () => ({
   mute: false, deaf: false, secret: 'hidden'
 });
 
-async function fake(t, fn) {
+async function fake(t, fn, extra = {}) {
   const state = voice(), launches = [], events = {};
   const bridge = createBridge({
-    key, clientId,
+    key, clientId, ...extra,
     async connect(options) {
       Object.assign(events, options);
       if (fn) return fn(options);
@@ -62,6 +85,7 @@ test('preflight, origin, host, pairing, method and exact routes', async t => {
   assert.equal(pre.code, 204);
   assert.equal(pre.headers['access-control-allow-private-network'], 'true');
   assert.match(pre.headers['access-control-allow-headers'], /X-Voice-Key/i);
+  assert.match(pre.headers['access-control-allow-headers'], /X-Voice-Request/i);
   assert.equal(pre.headers['access-control-allow-credentials'], undefined);
   assert.equal((await send('/state', 'GET', { Host: 'external.example', 'X-Voice-Key': key })).code, 403);
   for (const route of ['/state','/mute','/deafen','/call','/share','/watch']) {
@@ -140,4 +164,152 @@ test('simultaneous actions cannot overlap', async t => {
   try { assert.equal((await send('/deafen','POST')).code, 409); }
   finally { release(); }
   assert.equal((await pending).code, 200);
+});
+
+function timeMachine() {
+  let now = 100000;
+  const timers = new Map();
+  return {
+    now: () => now,
+    after(callback, delay) { timers.set(callback, now + delay); return callback; },
+    cancel(timer) { timers.delete(timer); },
+    async tick(ms) {
+      now += ms;
+      for (const [cb, due] of [...timers]) if (due <= now) {
+        timers.delete(cb);
+        cb();
+      }
+      await new Promise(resolve => setImmediate(resolve));
+    }
+  };
+}
+const first = 'a'.repeat(32), other = 'b'.repeat(32);
+const headers = id => ({ 'X-Voice-Request': id, Origin: 'null' });
+test('only the originating pairing request can cancel a pending code',async t=>{
+  const events=[];
+  const { bridge, send }=await fake(t,null,{time:timeMachine(),emit:e=>events.push(e)});
+  const item=await send('/pair','POST',headers(first));
+  await send('/pair/cancel','POST',headers(other));
+  assert.deepEqual((await send('/pair','POST',headers(first))).body,item.body);
+  assert.equal((await send('/pair/cancel','POST',headers(first))).code,204);
+  assert.deepEqual(events.at(-1),{type:'pairEnded',id:first,reason:'cancelled'});
+  bridge.decide(first,true);
+  assert.equal((await send('/pair','POST',headers(first))).code,403);
+});
+
+test('explicit tray approval issues exactly one response to the original browser', async t => {
+  const events = [];
+  const { bridge, send } = await fake(t, null, { emit: e => events.push(e), time: timeMachine() });
+  assert.equal((await send('/pair','GET',headers(first))).code,405);
+  assert.equal((await send('/pair','POST',headers('invalid'))).code,403);
+  assert.equal((await send('/pair','POST',{ ...headers(first), Host: 'fake.invalid' })).code,403);
+  assert.equal((await send('/pair','POST',{ ...headers(first), Origin: 'https://evil.example' })).code,403);
+  assert.equal((await send('/pair?test=1','POST',headers(first))).code,401);
+  assert.equal((await send('/state','GET',headers(first))).code,401);
+  assert.equal((await send('/mute','POST',headers(first))).code,401);
+  const pending = await send('/pair','POST',headers(first));
+  assert.equal(pending.code,202);
+  assert.match(pending.body.code,/^\d{6}$/);
+  assert.equal(pending.body.key,undefined);
+  assert.deepEqual(events.filter(e => e.type === 'pair'), [{type:'pair',id:first,code:pending.body.code}]);
+  bridge.decide(other,true);
+  assert.deepEqual((await send('/pair','POST',headers(first))).body,pending.body);
+  assert.equal((await send('/pair','POST',headers(other))).code,409);
+  bridge.decide(first,true);
+  assert.equal((await send('/pair','POST',headers(other))).code,409);
+  const results = await Promise.all([send('/pair','POST',headers(first)), send('/pair','POST',headers(first))]);
+  assert.deepEqual(results.map(r => r.code).sort(), [200,403]);
+  assert.deepEqual(results.find(r => r.code === 200).body,{key});
+  assert.equal(events.filter(e => e.type === 'pair').length,1);
+  assert.deepEqual(events.at(-1),{type:'pairEnded',id:first,reason:'consumed'});
+  assert.doesNotMatch(JSON.stringify(events),new RegExp(key));
+});
+
+test('denied and expired requests cannot be revived, short cooldown limits new prompts', async t => {
+  const time = timeMachine(), events = [];
+  const { bridge, send } = await fake(t,null,{ time, emit: e => events.push(e) });
+  assert.equal((await send('/pair','POST',{ ...headers(first), Origin: 'icue-widget://local' })).code,202);
+  bridge.decide(first,false);
+  bridge.decide(first,true);
+  assert.deepEqual(events.at(-1),{type:'pairEnded',id:first,reason:'denied'});
+  assert.equal((await send('/pair','POST',headers(first))).code,403);
+  assert.equal((await send('/pair','POST',headers(other))).code,409);
+  await time.tick(3000);
+  assert.equal((await send('/pair','POST',headers(other))).code,202);
+  bridge.decide(other,true);
+  await time.tick(60000);
+  assert.deepEqual(events.at(-1),{type:'pairEnded',id:other,reason:'expired'});
+  assert.equal((await send('/pair','POST',headers(other))).code,403);
+  for (let i=0; i<5; i++) {
+    const id = String(i).repeat(32);
+    assert.equal((await send('/pair','POST',headers(id))).code,i===4 ? 409 : 202);
+    bridge.decide(id,false);
+    await time.tick(3000);
+  }
+});
+
+test('offline retry at 8s, silent reconnection, terminal denial only retries on command', async t => {
+  const time = timeMachine(), events = [], attempts = [];
+  const { bridge, send } = await fake(t, async options => {
+    attempts.push(options);
+    if (attempts.length === 1) throw Object.assign(Error('No pipe.'), {safe:true,retryable:true});
+    if (attempts.length === 3) throw Object.assign(Error('Approval denied.'), {safe:true});
+    options.onUpdate(voice());
+    return { close() {} };
+  }, { time, emit:e => events.push(e) });
+  assert.equal(events.at(-1).state,'waiting');
+  await time.tick(7999);
+  assert.equal(attempts.length,1);
+  await time.tick(1);
+  assert.equal(attempts[1].silent,false);
+  assert.equal(events.at(-1).state,'connected');
+  attempts[1].onError(Object.assign(Error('Disconnected.'),{retryable:true,safe:true}));
+  assert.equal((await send('/state')).body.connected,false);
+  await time.tick(8000);
+  assert.equal(attempts[2].silent,true);
+  assert.equal(events.at(-1).state,'error');
+  await time.tick(50000);
+  assert.equal(attempts.length,3);
+  await bridge.retry();
+  assert.equal(attempts[3].silent,false);
+  attempts[1].onUpdate({ ...voice(), channel:null });
+  assert.equal((await send('/state')).body.channel.name,'Room');
+  attempts[3].onError(Object.assign(Error('Disconnected.'),{retryable:true}));
+  bridge.close();
+  await time.tick(10000);
+  assert.equal(attempts.length,4);
+});
+
+test('tray reads redirected fragments, emits no credentials or roster, closes on parent EOF', async t => {
+  const input = new PassThrough(), output = new PassThrough(), events = [], sessions = [];
+  let exit, closed = 0;
+  output.setEncoding('utf8');
+  output.on('data', text => events.push(JSON.parse(text)));
+  const getBridge = runTray({
+    input, output, port:0, finish:code => {exit=code;},
+    async connect(o) {
+      sessions.push(o);
+      if (sessions.length === 1) throw Error('hidden');
+      o.onUpdate(voice());
+      return { close() { closed++; } };
+    }
+  });
+  t.after(() => getBridge()?.close());
+  const line = '\uFEFF' + JSON.stringify({clientId,key,silent:true}) + '\r\n';
+  input.write(line.slice(0,8));
+  input.write(line.slice(8));
+  await once(getBridge().server,'listening');
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(sessions[0].silent,true);
+  assert.equal(events.at(-1).state,'error');
+  input.write('{"cmd":"retry"}\n');
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(events.at(-1).state,'connected');
+  assert.equal(sessions[1].silent,false);
+  assert.doesNotMatch(JSON.stringify(events),new RegExp(key+'|'+clientId+'|Room|hidden|You'));
+  input.end();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(closed,1);
+  assert.equal(exit,0);
+  assert.equal(getBridge().server.listening,false);
 });

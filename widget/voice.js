@@ -3,7 +3,7 @@
   const $ = id => document.getElementById(id);
   const deck = window.voiceDeck;
   const link=window.callLink;
-  let call=null, localKey='', nativeKey='', focusDemo=true;
+  let call=null, localKey='', nativeKey='', focusDemo=true, activeScope='';
   const focused=()=>mode==='call' || (demo() && focusDemo);
   const icon = name => '<svg viewBox="0 0 24 24" aria-hidden="true" ' +
     (name==='discord' ? 'fill="currentColor"' : 'fill="none" stroke="currentColor" stroke-width="1.9" stroke-linejoin="round" stroke-linecap="round"') +
@@ -20,8 +20,8 @@
     try { return JSON.parse(localStorage.getItem(key())) || {}; } catch { return {}; }
   }
   function save(props) {
-    try { localStorage.setItem(key(),JSON.stringify({...read(),...props})); }
-    catch { notify('Storage unavailable. Changes last until the widget closes.'); }
+    try { localStorage.setItem(key(),JSON.stringify({...read(),...props})); return true; }
+    catch { notify('Storage unavailable. Changes last until the widget closes.'); return false; }
   }
   const validId = id => typeof id==='string' && /^[1-9]\d{15,19}$/.test(id);
   function parseSource(value) {
@@ -450,8 +450,9 @@
     if(!demo() && deck.tap(i)) notify('Key '+(i+1)+' sent to Stream Deck');
     else notify('Key unavailable. Check your Stream Deck connection.');
   }
-  function close(){ $('sheet').close(); }
+  function close(){ link.cancelPair();$('sheet').close(); }
   function dialog(title,kind) {
+    link.cancelPair();
     $('notice').hidden=true;
     $('sheetTitle').textContent=title;
     modalKind=kind;
@@ -460,21 +461,92 @@
     $('sheet').scrollTop=0;
     return $('sheetBody');
   }
+  function showPairing() {
+    const scope=key(), body=dialog('Pair with PC','pairing');
+    body.innerHTML='<div class="pairCheck"><div id="pairInfo" aria-live="polite">'+
+      '<div id="pairCode" hidden></div><p id="pairStatus">Looking for Discord Voice on this PC…</p></div>'+
+      '<small id="pairTime" hidden>60 seconds left</small></div>'+
+      '<div class="row pairActions"><button class="secondary" id="pairCancel">Cancel</button>'+
+      '<button class="primary" id="pairRetry" hidden>Try again</button></div>';
+    $('pairCancel').onclick=showSettings;
+    $('pairRetry').onclick=showPairing;
+    $('pairCancel').focus();
+    const visible=()=>$('sheet').open && modalKind==='pairing' && key()===scope;
+    link.pair({
+      showCode(code) {
+        if(!visible()) return link.cancelPair();
+        $('pairCode').textContent=code;
+        $('pairCode').hidden=$('pairTime').hidden=false;
+        $('pairStatus').textContent='Open Discord Voice in the Windows tray. Approve the request only if both codes match.';
+      },
+      remaining(n) {
+        if(!visible()) return link.cancelPair();
+        $('pairTime').textContent=n+(n===1?' second left':' seconds left');
+      },
+      approved(value) {
+        if(!visible()) return;
+        const saved=save({pairedKey:value,view:'call'});
+        changeMode('call',value);
+        notify(saved?'Paired with this PC':'Paired for this session. Storage is unavailable.');
+      },
+      failed(message) {
+        if(!visible()) return;
+        $('pairCode').hidden=$('pairTime').hidden=true;
+        $('pairCode').textContent='';
+        $('pairStatus').className='error';
+        $('pairStatus').textContent=message;
+        $('pairCancel').textContent='Back';
+        $('pairRetry').hidden=false;
+      }
+    });
+  }
   function showSettings() {
     const body=dialog('Widget settings','settings');
-    body.innerHTML='<form id="pair"><label for="pairInput">Follow my call</label><div class="row"><input id="pairInput" type="password" spellcheck="false" autocomplete="off" placeholder="Local pairing key" maxlength="24" /><button class="primary">Connect</button></div><p id="pairHelp">Run Start Discord Voice on this PC and enter the 20-character key it displays.</p></form>'+
+    const saved=read(), paired=link.valid(saved.pairedKey)?saved.pairedKey:'';
+    body.innerHTML='<section class="follow"><div class="row followRow"><div><h3>Follow my call</h3><small id="followHint">Start Discord Voice on this PC.</small></div>'+
+      '<button class="primary" id="pairPC">Pair with PC</button><button id="followSaved" class="primary" hidden>View call</button></div>'+
+      '<div class="pairOptions"><details id="manualPair"><summary>Enter a key manually</summary>'+
+      '<form id="pair"><div class="row"><input id="pairInput" type="password" aria-label="Local pairing key" spellcheck="false" autocomplete="off" placeholder="Local pairing key" maxlength="24" /><button class="secondary">Connect</button></div>'+
+      '<p id="pairHelp">Use the 20-character key from Discord Voice for this session only.</p></form></details>'+
+      '<button id="forgetPC" hidden>Forget this PC</button></div></section>'+
       '<form id="connect"><label for="serverInput">Browse a public server</label>'+
       '<div class="row"><input id="serverInput" type="text" autocomplete="off" spellcheck="false" maxlength="200" placeholder="Paste a channel link or server ID" /><button class="primary">Load</button></div>'+
       '<p id="help"></p></form><button id="keySetup" class="option">'+icon('audio-lines')+'<span><b>Voice &amp; stream keys</b><small id="deckStatus"></small></span>'+icon('chevron-right')+'</button>'+
       '<div class="row modes"><button class="secondary" id="tryDemo">Try demo</button><button class="secondary" id="onlyKeys">Controls only</button></div>';
     const input=$('serverInput');
-    if(nativeKey || localKey) {
-      $('pairInput').value=nativeKey || localKey;
-      if(nativeKey) {$('pairInput').readOnly=true;$('pairHelp').textContent='Edit the local pairing key in iCUE.';}
+    $('pairPC').onclick=showPairing;
+    if(nativeKey || paired) {
+      $('pairPC').hidden=true;
+      $('followSaved').hidden=false;
+      $('followHint').textContent=nativeKey?'Using the key set in iCUE.':'Paired with this PC.';
+      $('followSaved').onclick=()=>{
+        if(!nativeKey) save({view:'call'});
+        if(mode==='call' && localKey===(nativeKey || paired)) close();
+        else changeMode('call',nativeKey || paired);
+      };
+    }
+    if(paired) {
+      $('forgetPC').hidden=false;
+      $('forgetPC').onclick=()=>{
+        const disconnect=mode==='call' && !nativeKey && localKey===paired;
+        if(!save({pairedKey:undefined,...(saved.view==='call'?{view:'demo'}:{})})) {
+          $('followHint').textContent='Storage unavailable. Couldn’t remove the saved key.';
+          return;
+        }
+        if(disconnect) changeMode('demo');
+        showSettings();
+        if(!nativeKey) $('followHint').textContent='Pairing removed from this widget.';
+      };
+    }
+    if(nativeKey) {
+      $('pairInput').readOnly=true;
+      $('pairInput').placeholder='Key set in iCUE';
+      $('pairHelp').textContent='Edit or clear the local pairing key in iCUE.';
+      $('manualPair').querySelector('summary').textContent='iCUE pairing key';
     }
     $('pair').onsubmit=e=>{
       e.preventDefault();
-      const value=$('pairInput').value.trim().toLowerCase();
+      const value=nativeKey || $('pairInput').value.trim().toLowerCase();
       if(!link.valid(value)) {
         $('pairHelp').className='error';$('pairHelp').textContent='Use the companion’s 20-character key. Never enter a Discord token.';
         return;
@@ -529,6 +601,8 @@
   $('refresh').onclick=refresh;
   $('jump').onclick=()=>{ if(source && validId(selected)) openExternal('https://discord.com/channels/'+source.guild+'/'+selected); };
   $('close').onclick=close;
+  $('sheet').addEventListener('cancel',()=>link.cancelPair());
+  $('sheet').addEventListener('close',()=>{if(!$('sheet').open) link.cancelPair();});
   $('sheet').addEventListener('click',e=>{
     if(e.target===$('sheet')) {
       const r=e.target.getBoundingClientRect();
@@ -550,11 +624,15 @@
     const newValue=typeof discordServer==='string'?discordServer.trim():'';
     const newDevice=typeof virtualDeviceId==='string'?virtualDeviceId:'';
     const expanded=deck.getState().tiles;
-    if(initialized && newKey===nativeKey && newValue===lastNative && lastDevice===newDevice && lastTiles===expanded) return;
-    const previouslyNative=lastNative!==null && !!lastNative;
-    initialized=true; nativeKey=newKey; nativeValue=lastNative=newValue;lastDevice=newDevice;lastTiles=expanded;
+    const scope=key();
+    if(initialized && scope===activeScope && newKey===nativeKey && newValue===lastNative && lastDevice===newDevice && lastTiles===expanded) return;
+    const previouslyNative=scope===activeScope && !!lastNative;
+    const changedSource=initialized && scope===activeScope &&
+      ((newValue!==lastNative && !!newValue) || (newDevice!==lastDevice && !!newDevice) || expanded!==lastTiles);
+    initialized=true; activeScope=scope; nativeKey=newKey; nativeValue=lastNative=newValue;lastDevice=newDevice;lastTiles=expanded;
     const saved=read();
     if(nativeKey) changeMode('call',nativeKey);
+    else if(!changedSource && saved.view==='call' && link.valid(saved.pairedKey)) changeMode('call',saved.pairedKey);
     else if(expanded) changeMode('tiles');
     else if(nativeValue) changeMode('live',nativeValue);
     else if(!previouslyNative && saved.view==='live' && parseSource(saved.input)) changeMode('live',saved.input);

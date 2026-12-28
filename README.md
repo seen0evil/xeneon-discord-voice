@@ -1,31 +1,20 @@
-# Editing Discord Voice
+# Rebuilding Discord Voice
 
-The editable iCUE project is in **widget**. Each asset required at runtime is local. The two helpers include their source in **Companion** and **StreamWindow**. The Node companion uses only built-in Node 22 modules.
+The editable HTML widget and local artwork are under **widget**. The two C# helpers, tray source and Node companion are in **Companion** and **StreamWindow**. Normal use needs no npm packages.
 
-## Rebuild the iCUE package
-
-From this Source folder in PowerShell, run the following commands. Only the CLI and tests need installed packages.
+Build from this Source folder in PowerShell with Node 22 or later and the Windows .NET Framework 4.8 compiler.
 
 ~~~powershell
 npm ci
 npx icuewidget validate widget
 npx icuewidget package widget --output ../Discord-Voice.icuewidget
+node preview.cjs ../Discord-Voice-Preview.html
 node --test deck.test.cjs ../Companion/bridge.test.cjs ../Companion/rpc.test.cjs
 node behavior.cjs
 node render.cjs
-~~~
-
-The browser tests need an installed Google Chrome. The CLI embeds **widget/assets** in the package. The original artwork is in dusk.png and race.png. Font and icon notices are in assets/licenses.txt.
-
-To regenerate the standalone browser preview, create a sibling directory named **outputs** alongside **Source**, then run **node preview.cjs** in Source. For the optional integration test, copy Companion into Source as **local**, stop the live companion to free the loopback port and run **node integration.cjs**. This test substitutes a fictional Discord call and fake Windows launchers.
-
-## Rebuild the Windows helper
-
-From the Companion folder, use a Windows .NET Framework developer command prompt or PowerShell with .NET Framework 4.8 installed.
-
-~~~powershell
 $framework = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319'
-& "$framework\csc.exe" /nologo /target:winexe /optimize+ /out:CallWindow.exe /reference:"$framework\WPF\UIAutomationClient.dll" /reference:"$framework\WPF\UIAutomationTypes.dll" /reference:"$framework\WPF\WindowsBase.dll" CallWindow.cs
+& "$framework\csc.exe" /target:winexe /nologo /optimize+ /codepage:65001 /win32icon:..\Companion\Voice.ico /resource:widget\assets\dusk.png,dusk.png '/out:..\Discord Voice.exe' /reference:System.Windows.Forms.dll /reference:System.Drawing.dll /reference:System.Web.Extensions.dll ..\Companion\Tray.cs
+& "$framework\csc.exe" /nologo /target:winexe /optimize+ /out:..\Companion\CallWindow.exe /reference:"$framework\WPF\UIAutomationClient.dll" /reference:"$framework\WPF\UIAutomationTypes.dll" /reference:"$framework\WPF\WindowsBase.dll" ..\Companion\CallWindow.cs
 ~~~
 
-The window mover has its own build command under **StreamWindow/README.md**. Both utilities support **--self-test** without activating Discord.
+Browser tests need Google Chrome. For the optional integration test copy Companion into Source as **local**, then run **node integration.cjs ../Discord-Voice-Preview.html**. The test uses an ephemeral port, simulated call and dummy helper actions. The StreamWindow folder has its own build instructions. All Windows utilities support **--self-test**.

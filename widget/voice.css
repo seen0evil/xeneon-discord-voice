@@ -223,7 +223,33 @@ dialog ol{padding-left:2.6rem;line-height:1.85}
 .emptyStream{background:#242432;flex-direction:column;font-size:1.85rem;gap:1.5rem;font-weight:580}
 .emptyStream svg{width:3.9rem;height:3.9rem;color:#a9a6ff}
 .action:disabled{opacity:.48;cursor:default}
-#pair{margin-bottom:2.05rem}
+.follow{border-bottom:1px solid #3b3b4e;padding-bottom:1.1rem;margin-bottom:1.8rem}
+.followRow{justify-content:space-between;gap:2rem}
+.followRow h3{font:660 1.94rem/1.4 var(--font);letter-spacing:-.04rem}
+.followRow small{margin-top:.24rem}
+.followRow button{white-space:nowrap}
+.pairOptions{position:relative;margin-top:.4rem}
+#manualPair summary,#forgetPC{font-size:1.55rem;font-weight:570;color:#b6b4ff;line-height:4.5rem;cursor:pointer;width:max-content;touch-action:manipulation}
+#manualPair summary:focus-visible{outline:.24rem solid #b8b7ff;outline-offset:.18rem;border-radius:.6rem}
+#forgetPC{position:absolute;top:0;right:0;color:#ffadb9}
+#pair{margin:.35rem 0 .8rem}
+#pairHelp{margin-top:.7rem}
+.pairCheck{text-align:center;margin:.65rem auto 1.9rem;max-width:43rem}
+#pairCode{color:#e4e2ff;background:#302f55;border:1px solid #7771de66;border-radius:1.55rem;letter-spacing:.65rem;font-size:5.25rem;font-weight:710;font-variant-numeric:tabular-nums;line-height:1.3;padding:1.1rem 2rem 1.1rem 2.65rem;margin:0 auto 1.8rem;width:max-content}
+#pairStatus{font-size:1.85rem;line-height:1.48}
+#pairTime{margin-top:1rem;color:#aaa9c1;font-size:1.53rem;font-variant-numeric:tabular-nums}
+.pairActions{justify-content:center}
+.pairActions button{flex:1}
+#connect .primary{background:#3e3d60;color:#e6e5ff}
+@media(min-aspect-ratio:2/1){
+  #sheet:has(.follow){width:min(96rem,95vw)}
+  #sheetBody:has(.follow){display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.05fr);gap:2rem 2.6rem}
+  .follow{margin:0;padding:0;border:0}
+  .followRow{gap:1rem;align-items:flex-start}
+  #sheetBody .option,#sheetBody .modes{margin:0}
+  #sheetBody .modes{align-items:stretch}
+  #keySetup span{min-width:0}
+}
 @media(min-aspect-ratio:8/5) and (aspect-ratio<3/1){
   .current{grid-template-columns:67% 33%}
   .current .members,#streams{padding-inline:2rem}

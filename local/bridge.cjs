@@ -1,11 +1,9 @@
 'use strict';
 
-// Node 22+, no dependencies. Only the app ID and pairing key survive exit.
+// Node 22+, no dependencies. Only the Windows tray manages persistent settings.
 const crypto = require('node:crypto');
-const fs = require('node:fs');
 const http = require('node:http');
 const path = require('node:path');
-const readline = require('node:readline/promises');
 const { spawn } = require('node:child_process');
 
 const HOST = '127.0.0.1';
@@ -13,13 +11,82 @@ const PORT = 48632;
 const REDIRECT = 'http://127.0.0.1';
 const ID = /^[1-9]\d{15,19}$/;
 const KEY = /^[0-9a-f]{20}$/;
+const REQUEST = /^[0-9a-f]{32}$/;
 const helpers = new Map([
   ['/share', [path.join(__dirname, 'CallWindow.exe'), ['--share']]],
   ['/call', [path.join(__dirname, 'CallWindow.exe'), ['--call']]],
   ['/watch', [path.join(__dirname, '..', 'StreamWindow', 'StreamWindow.exe'), []]]
 ]);
 const offline = message => ({ connected: false, message });
-const failure = 'Check Discord desktop and restart the bridge.';
+const failure = 'Check Discord desktop and choose Retry in the tray.';
+const clock = { now: Date.now, after: setTimeout, cancel: clearTimeout };
+
+function localOrigin(origin) {
+  // Qt WebEngine can use a registered local scheme or an opaque origin.
+  if (origin === undefined || origin === 'null' || origin === 'file://') return true;
+  try {
+    const url = new URL(origin);
+    if (url.username || url.password) return false;
+    if (url.protocol === 'http:' || url.protocol === 'https:') {
+      return ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname);
+    }
+    return /^(?:qrc|qt[\w+.-]*|[\w+.-]*(?:icue|corsair|widget)[\w+.-]*):$/i.test(url.protocol);
+  } catch { return false; }
+}
+
+function pairing(key, emit, time) {
+  let current;
+  // A new request needs a fresh, unguessable ID. Suppress repeated prompts
+  // from the same browser, including delayed polls after a decision.
+  const used = new Map();
+  const prompts = [];
+  function finish(reason='expired') {
+    if (!current) return;
+    const { id, timer } = current;
+    current = null;
+    time.cancel(timer);
+    used.set(id, time.now() + 120000);
+    emit({ type: 'pairEnded', id, reason });
+  }
+  function expire() {
+    if (current && time.now() >= current.expires) finish();
+  }
+  function decide(id, approved) {
+    expire();
+    if (current && current.id === id && !current.approved) {
+      if (approved) current.approved = true;
+      else finish('denied');
+    }
+  }
+  function request(req, reply) {
+    if (req.method !== 'POST') return reply(405, offline('Method not allowed.'));
+    const id = req.headers['x-voice-request'];
+    if (!localOrigin(req.headers.origin) || !REQUEST.test(id)) return reply(403, offline('Request denied.'));
+    expire();
+    if(req.url==='/pair/cancel'){
+      if(current && current.id===id)finish('cancelled');
+      return reply(204);
+    }
+    const now = time.now();
+    for (const [old, until] of used) if (now >= until) used.delete(old);
+    if (used.has(id)) return reply(403, offline('Pairing ended. Start a new request.'));
+    if (current && current.id !== id) return reply(409, offline('Another pairing is in progress.'));
+    if (!current) {
+      while (prompts.length && prompts[0] <= now - 60000) prompts.shift();
+      if (prompts.length >= 4 || now - prompts.at(-1) < 3000) {
+        return reply(409, offline('Wait before trying another pairing.'));
+      }
+      prompts.push(now);
+      const code = String(crypto.randomInt(1000000)).padStart(6, '0');
+      current = { id, code, approved: false, expires: now + 60000, timer: time.after(finish, 60000) };
+      emit({ type: 'pair', id, code });
+    }
+    if (!current.approved) return reply(202, { code: current.code });
+    finish('consumed');
+    return reply(200, { key });
+  }
+  return { request, decide, close: finish };
+}
 
 function launch(filename, args) {
   return new Promise((resolve, reject) => {
@@ -49,30 +116,49 @@ function snapshot({ channel, mute, deaf }) {
   };
 }
 
-function createBridge({ key, clientId, connect, runHelper = launch, log = () => {} }) {
-  if (!KEY.test(key) || !ID.test(clientId)) throw new Error('Invalid local settings');
+function createBridge({ key, clientId, connect, runHelper = launch, log = () => {}, emit = () => {}, time = clock, silent = false }) {
+  if (typeof key !== 'string' || typeof clientId !== 'string' || !KEY.test(key) || !ID.test(clientId)) {
+    throw new Error('Invalid local settings');
+  }
+  const pair = pairing(key, emit, time);
   const expected = Buffer.from(key, 'ascii');
   let state = offline('Open Discord and approve the voice connection.');
-  let session, pending, closed = false, failed = false;
-  const onError = error => {
-    if (closed || failed) return;
-    failed = true;
-    session = null;
-    const message = error?.safe === true && typeof error.message === 'string' ? error.message : failure;
-    state = offline(message);
+  let session, pending, closed = false, connecting = false, generation = 0, retryTimer;
+  function status(phase, message) {
     log(message);
-  };
-  async function start() {
+    emit({ type: 'status', state: phase, message });
+  }
+  async function start(quiet = silent) {
+    if (closed || connecting || session) return;
+    time.cancel(retryTimer);
+    const attempt = ++generation;
+    connecting = true;
+    state = offline('Connecting to Discord desktop.');
+    status('connecting', state.message);
+    const onError = error => {
+      if (closed || attempt !== generation) return;
+      generation++;
+      connecting = false;
+      const wasOnline = !!session;
+      session = null;
+      const message = error?.safe === true && typeof error.message === 'string' ? error.message : failure;
+      state = offline(message);
+      if (error?.retryable === true) {
+        retryTimer = time.after(() => void start(wasOnline || quiet), 8000);
+        status('waiting', message);
+      } else status('error', message);
+    };
     try {
       const open = await connect({
-        clientId, redirectUri: REDIRECT, onError,
+        clientId, redirectUri: REDIRECT, silent: quiet === true, onError,
         onUpdate(data) {
-          if (!closed && !failed) state = snapshot(data);
+          if (!closed && generation === attempt) state = snapshot(data);
         }
       });
-      if (closed || failed) return open.close();
+      if (closed || attempt !== generation) return open.close();
+      connecting = false;
       session = open;
-      log('Discord connected. Keep this window open while using the widget.');
+      status('connected', 'Connected to Discord desktop.');
     } catch (e) { onError(e); }
   }
   const server = http.createServer({ requestTimeout: 8000, headersTimeout: 5000, maxHeaderSize: 8192 }, async (req, res) => {
@@ -87,16 +173,17 @@ function createBridge({ key, clientId, connect, runHelper = launch, log = () => 
     if (req.headersDistinct.host?.length !== 1 || req.headers.host !== HOST + ':' + server.address()?.port) {
       return reply(403, offline('Request denied.'));
     }
-    // Local file and iCUE web views have opaque origins. Every non-preflight
-    // request must present the randomly generated key. No cookies are used.
+    // Pairing requires explicit approval in the tray. All other routes
+    // require the secret key, including read-only requests. No cookies.
     res.setHeader('Access-Control-Allow-Origin', '*');
     if (req.method === 'OPTIONS') {
       res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
-      res.setHeader('Access-Control-Allow-Headers', 'X-Voice-Key, Content-Type');
+      res.setHeader('Access-Control-Allow-Headers', 'X-Voice-Key, X-Voice-Request, Content-Type');
       res.setHeader('Access-Control-Allow-Private-Network', 'true');
       res.setHeader('Access-Control-Max-Age', '600');
       return reply(204);
     }
+    if (req.url === '/pair' || req.url === '/pair/cancel') return pair.request(req, reply);
     const supplied = req.headers['x-voice-key'];
     if (!KEY.test(supplied) || !crypto.timingSafeEqual(expected, Buffer.from(supplied, 'ascii'))) {
       return reply(401, offline('Check your pairing key.'));
@@ -126,61 +213,96 @@ function createBridge({ key, clientId, connect, runHelper = launch, log = () => 
   function close() {
     if (closed) return;
     closed = true;
+    time.cancel(retryTimer);
+    pair.close();
     server.close();
     server.closeAllConnections();
     if (session) session.close();
     session = null;
     state = offline('Bridge stopped.');
   }
-  return { server, start, close };
+  return { server, start, close, retry: () => start(false), decide: pair.decide };
 }
 
-async function settings(dir, reset) {
-  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
-  const file = path.join(dir, 'pairing.json');
-  if (!reset && fs.existsSync(file)) {
-    const saved = JSON.parse(fs.readFileSync(file, 'utf8'));
-    if (typeof saved.clientId !== 'string' || typeof saved.key !== 'string' ||
-        !ID.test(saved.clientId) || !KEY.test(saved.key)) throw new Error('Invalid settings');
-    return { clientId: saved.clientId, key: saved.key };
+// UTF-8 JSON lines over inherited pipes. No credentials in arguments, logs,
+// environment variables, or on disk. Parent exit closes the pipe.
+function runTray({ input, output, finish, connect, port = PORT, busyDelay = 5000 }) {
+  let bridge, busyTimer, done = false, buffer = '';
+  function emit(event) {
+    if (!done && output.writable) output.write(JSON.stringify(event) + '\n');
   }
-  console.log('In your Discord developer app, use this as the first OAuth2 redirect URL: ' + REDIRECT);
-  console.log('Use the numeric Application ID. Never enter a secret or account token.');
-  const terminal = readline.createInterface({ input: process.stdin, output: process.stdout });
-  try {
-    let clientId;
-    do { clientId = (await terminal.question('Discord Application ID: ')).trim(); } while (!ID.test(clientId));
-    const config = { clientId, key: crypto.randomBytes(10).toString('hex') };
-    fs.writeFileSync(file, JSON.stringify(config), { mode: 0o600, flag: reset ? 'w' : 'wx' });
-    return config;
-  } finally { terminal.close(); }
+  function stop(code = 0) {
+    if (done) return;
+    done = true;
+    clearTimeout(busyTimer);
+    input.pause();
+    bridge?.close();
+    finish(code);
+  }
+  function fail(state, message) {
+    emit({ type: 'status', state, message });
+    stop(1);
+  }
+  function line(text) {
+    const msg = JSON.parse(text.replace(/^\uFEFF/, ''));
+    if (!bridge) {
+      const { clientId, key, silent } = msg;
+      bridge = createBridge({ clientId, key, connect, emit, silent: silent === true });
+      bridge.server.on('error', e => {
+        if (done) return;
+        if (e.code === 'EADDRINUSE') {
+          emit({ type:'status', state:'busy', message:'Close the previous Discord Voice window when you’re out of a call. This app will connect automatically when the port is free.' });
+          busyTimer=setTimeout(()=>{if(!done) bridge.server.listen(port, HOST);},busyDelay);
+        }
+        else fail('error', 'Could not open the local bridge.');
+      });
+      bridge.server.once('listening', () => {if(!done) void bridge.start();});
+      bridge.server.listen(port, HOST);
+    } else if (msg.cmd === 'stop') stop();
+    else if (msg.cmd === 'retry' && bridge.server.listening) void bridge.retry();
+    else if (msg.cmd === 'approve' || msg.cmd === 'deny') bridge.decide(msg.id, msg.cmd === 'approve');
+  }
+  input.setEncoding('utf8');
+  input.on('data', chunk => {
+    if (done) return;
+    buffer += chunk;
+    try {
+      let i;
+      while (!done && (i = buffer.indexOf('\n')) >= 0) {
+        const text = buffer.slice(0, i).trim();
+        buffer = buffer.slice(i + 1);
+        if (text.length > 4096) throw Error();
+        if (text) line(text);
+      }
+      if (buffer.length > 4096) throw Error();
+    } catch { fail('error', 'Invalid tray configuration or command.'); }
+  });
+  for (const event of ['end', 'close', 'error']) input.once(event, () => stop());
+  output.once('error', () => stop());
+  return () => bridge;
 }
 
-async function main() {
-  if (Number(process.versions.node.split('.')[0]) < 22) {
-    console.error('Install Node.js 22 or newer.'); process.exitCode = 1; return;
-  }
-  const { connect } = require('./rpc.cjs');
-  const dir = path.join(process.env.LOCALAPPDATA, 'DiscordVoiceEdge');
-  const config = await settings(dir, process.argv.includes('--reset'));
-  const bridge = createBridge({ ...config, connect, log: console.log });
-  bridge.server.on('error', e => {
-    console.error(e.code === 'EADDRINUSE' ? 'Port 48632 is busy. Close the previous bridge before restarting.' : 'Could not open the local bridge.');
+function main() {
+  if (process.argv.length !== 3 || process.argv[2] !== '--tray' || process.stdin.isTTY || process.stdout.isTTY) {
     process.exitCode = 1;
-  });
-  bridge.server.listen(PORT, HOST, () => {
-    console.log('\nDiscord Voice for XENEON EDGE');
-    console.log('Private pairing key: ' + config.key);
-    console.log('Enter this key in the widget. Keep it private. Press Ctrl+C to stop.\n');
-    console.log('Check your mic in Discord when closing or reconnecting. Discord can restore the earlier audio settings.\n');
-    const stop = () => { bridge.close(); process.exit(0); };
-    process.once('SIGINT', stop);
-    process.once('SIGTERM', stop);
-    void bridge.start();
-  });
+    return;
+  }
+  let connect;
+  try {
+    if (Number(process.versions.node.split('.')[0]) < 22) throw Error();
+    ({ connect } = require('./rpc.cjs'));
+  } catch {
+    process.stdout.write(JSON.stringify({ type: 'status', state: 'error',
+      message: 'Check that Node.js 22 or newer and the voice bridge files are available.' }) + '\n');
+    process.exitCode = 1;
+    return;
+  }
+  function finish(code) {
+    if (!process.stdout.writable) process.exit(code);
+    process.stdout.write('', () => process.exit(code));
+    setTimeout(() => process.exit(code), 250).unref();
+  }
+  runTray({ input: process.stdin, output: process.stdout, connect, finish });
 }
-if (require.main === module) main().catch(() => {
-  console.error('Could not start. Check rpc.cjs and your local settings. Use --reset to create a new pairing.');
-  process.exitCode = 1;
-});
-module.exports = { createBridge };
+if (require.main === module) main();
+module.exports = { createBridge, runTray };

@@ -28,6 +28,7 @@ const fixture = {
   ]
 };
 function installMocks() {
+  window.uniqueId = 'fixture-a';
   window.opened = [];
   window.open = link => window.opened.push(link);
   window.mockDeck = () => {
@@ -51,7 +52,7 @@ async function main(){
     args:['--disable-background-networking','--host-resolver-rules=MAP * ~NOTFOUND']});
   try {
     const ctx = await browser.newContext({viewport:{width:840,height:696},serviceWorkers:'block'});
-    const errors = [], requests = [], replies = [], companion = [];
+    const errors = [], requests = [], replies = [], companion = [], pairRequests = [], pairReplies = [];
     let local = null, localStatus = 200;
     await ctx.addInitScript(installMocks);
     await ctx.route('**/*', async route => {
@@ -59,6 +60,17 @@ async function main(){
       if(u.origin==='https://local.invalid'){
         const file = path.resolve(root, '.'+u.pathname);
         if(file.startsWith(root+path.sep) && fs.existsSync(file)) return route.fulfill({path:file});
+      }
+      if(u.origin===bridge && u.pathname==='/pair/cancel'){
+        return route.fulfill({status:204,headers:{'Access-Control-Allow-Origin':'*','Access-Control-Allow-Headers':'X-Voice-Request','Access-Control-Allow-Methods':'POST, OPTIONS'}});
+      }
+      if(u.origin===bridge && u.pathname==='/pair'){
+        const headers={'Access-Control-Allow-Origin':'*','Access-Control-Allow-Headers':'X-Voice-Request',
+          'Access-Control-Allow-Methods':'POST, OPTIONS','Access-Control-Allow-Private-Network':'true'};
+        if(req.method()==='OPTIONS') return route.fulfill({status:204,headers});
+        pairRequests.push({url:u.href,headers:req.headers(),method:req.method(),body:req.postData()});
+        const [status,json]=pairReplies.shift() || [202,{code:'012345'}];
+        return route.fulfill({status,json,headers});
       }
       if(u.origin===bridge && local && /^\/(state|mute|deafen|call|watch|share)$/.test(u.pathname)){
         const headers = {'Access-Control-Allow-Origin':'*','Access-Control-Allow-Headers':'X-Voice-Key',
@@ -200,7 +212,80 @@ async function main(){
     await click('#fix'); await click('#tryDemo'); await p.reload(); await mode('Demo');
     console.log('PASS stale recovery, disabled, retry_after, unavailable and invalid payloads, demo reset and persistence');
 
+    // Pairing is user initiated. Closing the sheet cancels pending approval.
+    assert.equal(pairRequests.length,0);
     await click('#settings');
+    assert.equal(await el('#pairInput').isVisible(),false);
+    assert.equal(await el('#pairPC').isVisible(),true);
+    assert.equal(pairRequests.length,0);
+    const seeCode = () => p.waitForFunction(()=>document.getElementById('pairCode')?.textContent==='012345');
+    const failure = () => el('#pairRetry').waitFor({state:'visible'});
+    await click('#pairPC'); await seeCode();
+    assert.match(await text('#pairStatus'),/both codes match/);
+    await click('#pairCancel');
+    await p.clock.fastForward(9000);
+    assert.equal(pairRequests.length,1);
+    await click('#pairPC');await seeCode();await click('#close');
+    await p.clock.fastForward(9000);assert.equal(pairRequests.length,2);
+    await click('#settings');await click('#pairPC');await seeCode();
+    await p.keyboard.press('Escape');
+    await p.clock.fastForward(9000);assert.equal(pairRequests.length,3);
+    await click('#settings');await click('#pairPC');await seeCode();
+    await p.clock.fastForward(61000);await failure();
+    assert.match(await text('#pairStatus'),/expired/);
+    const expiredCount=pairRequests.length;
+    await p.clock.fastForward(10000); assert.equal(pairRequests.length,expiredCount);
+    for(const [status,json,reason] of [[403,{},/declined/],[409,{},/Another request/],
+      [202,{code:'01234z'},/verify/],[200,{key:pairing},/verify/]]) {
+      pairReplies.push([status,json]);
+      await click('#pairRetry'); await failure();
+      assert.match(await text('#pairStatus'),reason);
+    }
+    await click('#pairRetry');await seeCode();
+    pairReplies.push([202,{code:'123456'}]);await p.clock.fastForward(1600);await failure();
+    assert.match(await text('#pairStatus'),/code changed/);
+    await click('#pairRetry');await seeCode();
+    pairReplies.push([200,{key:'invalid'}]);await p.clock.fastForward(1600);await failure();
+    assert.match(await text('#pairStatus'),/verify/);
+    assert.equal(companion.length,0);
+    assert.equal(await p.evaluate(k=>JSON.stringify(localStorage).includes(k),pairing),false);
+    console.log('PASS explicit pairing, Cancel, Close, Escape, timeout, rejection, busy, invalid or changed codes and invalid approval');
+
+    local=callSample();
+    await click('#pairRetry');await seeCode();
+    const first=pairRequests.at(-1).headers['x-voice-request'];
+    pairReplies.push([200,{key:pairing}]);
+    await p.clock.fastForward(1600);await mode('In call');
+    assert.equal(pairRequests.at(-1).headers['x-voice-request'],first);
+    assert.ok(!pairRequests.slice(0,-2).some(r=>r.headers['x-voice-request']===first));
+    for(const r of pairRequests) {
+      assert.equal(r.method,'POST');assert.equal(r.url,bridge+'/pair');assert.ok(!r.body);
+      assert.match(r.headers['x-voice-request'],/^[0-9a-f]{32}$/);
+      for(const h of ['x-voice-key','authorization','cookie','referer']) assert.equal(r.headers[h],undefined);
+    }
+    assert.equal(await el('#sheet[open]').count(),0);
+    assert.equal(await p.evaluate(()=>JSON.parse(localStorage.getItem('local.lawrence.discordvoice.v1.fixture-a')).pairedKey),pairing);
+    const attempts=pairRequests.length;
+    await p.reload();await mode('In call');
+    await p.evaluate(()=>{window.uniqueId='fixture-b';window.icueEvents.onDataUpdated();});
+    await mode('Demo');
+    await click('#settings');assert.equal(await el('#pairPC').isVisible(),true);await click('#close');
+    await p.evaluate(()=>{window.uniqueId='fixture-a';window.icueEvents.onDataUpdated();});
+    await mode('In call');
+    await click('#settings');await click('#tryDemo');await mode('Demo');
+    await click('#settings');await click('#followSaved');await mode('In call');
+    await click('#settings');await click('#forgetPC');await mode('Demo');
+    assert.equal(await el('#pairPC').isVisible(),true);
+    assert.equal(await p.evaluate(k=>JSON.stringify(localStorage).includes(k),pairing),false);
+    await p.reload();await mode('Demo');
+    const beforeIdle=companion.length;
+    await p.clock.fastForward(61000);
+    assert.equal(pairRequests.length,attempts); assert.equal(companion.length,beforeIdle);
+    assert.ok(companion.every(r=>r.path==='/state' && r.headers['x-voice-key']===pairing));
+    companion.length=0;
+    console.log('PASS one approved request ID, no extra credentials or body, per-widget restore, saved follow, forget and idle');
+
+    await click('#settings');await click('#manualPair summary');
     assert.equal(await el('#pairInput').getAttribute('type'),'password');
     await el('#pairInput').fill('invalid');
     await click('#pair button');

@@ -36,7 +36,8 @@ function mock(t, opts = {}) {
       socket.destroyed = true;
       queueMicrotask(()=>socket.emit('close'));
     };
-    queueMicrotask(()=>socket === s ? s.emit('connect') : socket.emit('error',new Error('PRIVATE')));
+    queueMicrotask(()=>socket === s ? s.emit('connect') : socket.emit('error',
+      Object.assign(new Error('PRIVATE'),{code:opts.pipeError || 'ENOENT'})));
     return socket;
   });
   t.mock.method(global, 'fetch', async (url, init) => {
@@ -51,6 +52,8 @@ function mock(t, opts = {}) {
     if (op===4) return true;
     queueMicrotask(()=>{
       if (op===0) {
+        if (opts.rejectHandshake) return s.emit('data',packet(2,{code:4000,message:'PRIVATE'}));
+        if (opts.hangup === 'HANDSHAKE') return s.emit('end');
         const ready = packet(1, {cmd:'DISPATCH',evt:'READY',data:{v:1}});
         const combined = Buffer.concat([packet(3,{ping:'echo'}), ready]);
         s.emit('data',combined.subarray(0,3));
@@ -59,6 +62,7 @@ function mock(t, opts = {}) {
         return;
       }
       const {cmd,nonce,args} = req;
+      if (opts.hangup === cmd) return s.emit('end');
       if (opts.ignore === cmd) return;
       if (opts.deny === cmd) {
         s.emit('data',packet(1,{cmd,nonce,evt:'ERROR',data:{code:4006,message:'PRIVATE'}}));
@@ -90,6 +94,7 @@ test('Discord IPC frame boundaries, ping, PKCE exchange and strictly projected s
   assert.deepEqual(m.seen.slice(0,2),[{op:0,req:{v:1,client_id:clientId}},{op:4,req:{ping:'echo'}}]);
   const auth = m.calls('AUTHORIZE')[0].args;
   assert.deepEqual(auth.scopes,['rpc','identify']);
+  assert.equal(auth.prompt,undefined);
   assert.equal(auth.code_challenge_method,'S256'); assert.equal(auth.redirect_uri,undefined);
   assert.equal(m.posts.length,1);
   const {url,init} = m.posts[0], body = init.body;
@@ -125,8 +130,9 @@ test('speaking, roster changes, channel switches, disconnect and no-call state',
   m.data.channel = null; m.event('VOICE_CHANNEL_SELECT',{channel_id:null});
   await wait(250); assert.equal(m.last().channel,null);
   assert.equal(m.calls('UNSUBSCRIBE').length,10);
-  m.s.emit('error',new Error('PRIVATE'));
+  m.s.emit('error',Object.assign(new Error('PRIVATE'),{code:'ECONNRESET'}));
   assert.equal(m.errors.length,1); assert.equal(m.errors[0].safe,true);
+  assert.equal(m.errors[0].retryable,true);
   assert.doesNotMatch(m.errors[0].message,/PRIVATE/);
   await assert.rejects(session.toggleMute(),/disconnected/);
 });
@@ -146,7 +152,7 @@ test('authorization, token, scope and settings failures never expose raw Discord
   for(const options of [{deny:'AUTHORIZE'},{denyToken:true},{fetchError:true},{deny:'AUTHENTICATE'},{deny:'GET_VOICE_SETTINGS'}]){
     await t.test(JSON.stringify(options),async nested=>{
       const m = mock(nested,options);
-      await assert.rejects(m.start(),e=>e.safe===true && !e.message.includes('PRIVATE'));
+      await assert.rejects(m.start(),e=>e.safe===true && !e.retryable && !e.message.includes('PRIVATE'));
       assert.equal(m.s.destroyed,true); assert.deepEqual(m.output,[]); assert.deepEqual(m.errors,[]);
       if(options.deny==='AUTHORIZE') assert.equal(m.posts.length,0);
     });
@@ -160,7 +166,7 @@ test('invalid input never reaches IPC, missing Discord fails after bounded disco
   await assert.rejects(m.start({clientId:'wrong'}),/application ID/);
   await assert.rejects(m.start({redirectUri:'https://external.invalid'}),/loopback/);
   assert.equal(m.paths.length,0);
-  await assert.rejects(m.start(),/Open Discord/);
+  await assert.rejects(m.start(),e=>e.safe && e.retryable===true && /Open Discord/.test(e.message));
   assert.equal(m.paths.length,10); assert.equal(m.posts.length,0);
 });
 
@@ -171,6 +177,47 @@ test('authorization timeout closes the pipe and never posts an OAuth request',as
   await new Promise(resolve=>setImmediate(resolve));
   assert.equal(m.calls('AUTHORIZE').length,1);
   t.mock.timers.tick(120001);
-  await assert.rejects(opened,/timed out/);
+  await assert.rejects(opened,e=>!e.retryable && /timed out/.test(e.message));
   assert.equal(m.s.destroyed,true); assert.equal(m.posts.length,0);
+});
+
+test('background reconnect requests existing approval once, without an interactive retry',async t=>{
+  await t.test('approved client',async nested=>{
+    const m = mock(nested);
+    const session = await m.start({silent:true}); nested.after(session.close);
+    assert.deepEqual(m.calls('AUTHORIZE').map(p=>p.args.prompt),['none']);
+    assert.deepEqual(m.calls('AUTHORIZE')[0].args.scopes,['rpc','identify']);
+    m.s.emit('end');
+    assert.equal(m.errors.length,1);
+    assert.equal(m.errors[0].retryable,true);
+  });
+  for (const opts of [{missing:true,pipeError:'EACCES'},{rejectHandshake:true},{hangup:'HANDSHAKE'},
+    {hangup:'AUTHORIZE'},{deny:'AUTHORIZE'},{deny:'GET_SELECTED_VOICE_CHANNEL'}]) {
+    await t.test(JSON.stringify(opts),async nested=>{
+      const m = mock(nested,opts);
+      await assert.rejects(m.start({silent:true}),e=>e.safe===true && !e.retryable && !e.message.includes('PRIVATE'));
+      const approvals = m.calls('AUTHORIZE');
+      assert.ok(approvals.length<=1);
+      if (approvals.length) assert.equal(approvals[0].args.prompt,'none');
+      if (opts.rejectHandshake || opts.hangup==='HANDSHAKE' || opts.missing) assert.equal(approvals.length,0);
+      assert.deepEqual(m.errors,[]);
+    });
+  }
+});
+
+test('explicit RPC rejection, rate limiting, revocation and permission errors stop retries',async t=>{
+  for(const code of [4000,4002,4003,'EACCES']){
+    await t.test(String(code),async nested=>{
+      const m = mock(nested);
+      const session = await m.start(); nested.after(session.close);
+      if (typeof code==='number') m.s.emit('data',packet(2,{code,message:'PRIVATE'}));
+      else m.s.emit('error',Object.assign(new Error('PRIVATE'),{code}));
+      m.s.emit('close');
+      assert.equal(m.errors.length,1);
+      assert.equal(m.errors[0].safe,true);
+      assert.notEqual(m.errors[0].retryable,true);
+      assert.doesNotMatch(m.errors[0].message,/PRIVATE/);
+      assert.equal(m.calls('AUTHORIZE').length,1);
+    });
+  }
 });

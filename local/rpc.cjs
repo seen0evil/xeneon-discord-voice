@@ -7,26 +7,44 @@ const {randomBytes, randomUUID, createHash} = require('node:crypto');
 
 const validId = id => typeof id === 'string' && /^[1-9]\d{15,19}$/.test(id);
 const failure = message => Object.assign(new Error(message), {safe:true});
+const retryable = message => Object.assign(failure(message), {retryable:true});
 const offline = () => failure('Discord desktop disconnected. Open Discord and reconnect.');
 const denied = () => failure('Discord declined access. Check your app’s tester access and authorize it in Discord.');
 const noVoice = () => failure('Discord did not grant voice access to this app. Check its RPC permissions.');
 const roomEvents = ['VOICE_STATE_CREATE','VOICE_STATE_UPDATE','VOICE_STATE_DELETE','SPEAKING_START','SPEAKING_STOP'];
 
 async function openPipe() {
+  let unavailableOnly = true;
   for (let i=0; i<10; i++) {
     const pipe = await new Promise(resolve => {
       const socket = net.createConnection('\\\\?\\pipe\\discord-ipc-' + i);
+      let absent = false;
       const timeout = setTimeout(() => socket.destroy(), 750);
-      socket.once('connect', () => { clearTimeout(timeout); resolve(socket); });
-      socket.once('error', () => socket.destroy());
-      socket.once('close', () => { clearTimeout(timeout); resolve(null); });
+      function failed(error) {
+        absent = error.code === 'ENOENT' || error.code === 'ECONNREFUSED';
+        socket.destroy();
+      }
+      function closed() {
+        clearTimeout(timeout);
+        if (!absent) unavailableOnly = false;
+        resolve(null);
+      }
+      socket.once('error', failed);
+      socket.once('close', closed);
+      socket.once('connect', () => {
+        clearTimeout(timeout);
+        socket.off('close', closed);
+        socket.off('error', failed);
+        resolve(socket);
+      });
     });
     if (pipe) return pipe;
   }
-  throw failure('Open Discord desktop and sign in, then reconnect.');
+  if (unavailableOnly) throw retryable('Open Discord desktop and sign in. Waiting for Discord.');
+  throw failure('Could not open the Discord desktop connection. Check access and reconnect.');
 }
 
-function protocol(socket, dispatch, onClose) {
+function protocol(socket, dispatch, onClose, isActive) {
   let buffer = Buffer.alloc(0), closed = false;
   const pending = new Map();
   function close(reason = offline()) {
@@ -88,21 +106,43 @@ function protocol(socket, dispatch, onClose) {
         buffer = buffer.subarray(size+8);
         if (op === 3) write(4, payload);
         else if (op === 1) receive(JSON.parse(payload.toString('utf8')));
-        else if (op !== 4) close();
+        else if (op === 2) {
+          // Explicit RPC close frames may indicate rejection, revocation or rate
+          // limiting. Never start another authorization attempt automatically.
+          const code = size ? JSON.parse(payload.toString('utf8'))?.code : null;
+          const reason = code === 4000 ? 'Discord rejected your application ID. Check the ID and reconnect.' :
+            code === 4003 ? 'Discord access was revoked. Reconnect manually to authorize this app.' :
+            code === 4002 ? 'Discord limited connection attempts. Wait before reconnecting.' :
+            'Discord closed the RPC session. Check app access and reconnect.';
+          close(failure(reason));
+        } else if (op !== 4) close();
       }
     } catch { close(failure('The Discord desktop connection returned invalid data. Reconnect to try again.')); }
   });
-  for (const event of ['error','end','close']) socket.once(event, () => close());
+  // A bare loss of transport is transient only after a fully usable session.
+  // A disconnect during the handshake or an approval prompt is terminal.
+  function lost() {
+    close(isActive() ? retryable('Discord disconnected. Waiting for Discord to reopen.') : offline());
+  }
+  socket.once('error', error => {
+    if (['EPIPE','ECONNRESET','ECONNABORTED','ENOTCONN'].includes(error.code)) lost();
+    else close();
+  });
+  socket.once('end', lost);
+  socket.once('close', hadError => hadError ? close() : lost());
   return {request, close};
 }
 
-async function authorize(request, clientId, redirectUri, signal) {
+async function authorize(request, clientId, redirectUri, signal, silent) {
   await request('HANDSHAKE', {v:1, client_id:clientId});
   const verifier = randomBytes(32).toString('base64url');
   // The RPC code comes back over this same pipe. Discord uses the app's first
   // registered redirect. The matching URI is supplied in the HTTP exchange only.
   const auth = await request('AUTHORIZE', {
     client_id:clientId, scopes:['rpc','identify'], response_type:'code',
+    // Reuse previously authorized scopes on background reconnects. A failed
+    // background attempt never falls back to a second interactive request.
+    ...(silent === true ? {prompt:'none'} : {}),
     code_challenge:createHash('sha256').update(verifier, 'ascii').digest('base64url'),
     code_challenge_method:'S256'
   });
@@ -153,7 +193,7 @@ function settings(data) {
   return {mute:data.mute, deaf:data.deaf};
 }
 
-async function connect({clientId, redirectUri = 'http://127.0.0.1', onUpdate, onError}) {
+async function connect({clientId, redirectUri = 'http://127.0.0.1', onUpdate, onError, silent = false}) {
   if (!validId(clientId)) throw failure('Enter your own Discord application ID.');
   if (typeof redirectUri !== 'string' || !/^https?:\/\/(?:127\.0\.0\.1|localhost|\[::1\])(?::\d{1,5})?(?:\/[^\s?#]*)?$/.test(redirectUri))
     throw failure('Use a loopback OAuth2 redirect URI such as http://127.0.0.1.');
@@ -168,7 +208,7 @@ async function connect({clientId, redirectUri = 'http://127.0.0.1', onUpdate, on
     const notify = active;
     active = false;
     if (notify) onError(error);
-  });
+  }, () => active);
   function emit() {
     if (!active) return;
     const current = channel && {
@@ -240,7 +280,7 @@ async function connect({clientId, redirectUri = 'http://127.0.0.1', onUpdate, on
     shutdown();
   }
   try {
-    me = await authorize(request, clientId, redirectUri, controller.signal);
+    me = await authorize(request, clientId, redirectUri, controller.signal, silent);
     subscribe('VOICE_CHANNEL_SELECT');
     subscribe('VOICE_SETTINGS_UPDATE');
     await refresh();
