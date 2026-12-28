@@ -149,6 +149,7 @@ sealed class MirrorSession {
     readonly TextWriter output;
     readonly Action<string> completed;
     readonly SavedArea reuse;
+    readonly RegionFeed detection;
     readonly object gate=new object();
     readonly ManualResetEventSlim cancel=new ManualResetEventSlim(false);
     Bitmap next;
@@ -158,8 +159,8 @@ sealed class MirrorSession {
     public bool Paused {get{return paused;}}
     public Size SourceSize {get;private set;}
     public bool CanRemember {get{return source.Fingerprint!=null && source.InitialDpi>0;}}
-    public MirrorSession(WindowSource selection,TextWriter pipe,Action<string> callback,SavedArea saved=null) {
-        source=selection;output=pipe;completed=callback;reuse=saved;
+    public MirrorSession(WindowSource selection,TextWriter pipe,Action<string> callback,SavedArea saved=null,RegionFeed player=null) {
+        source=selection;output=pipe;completed=callback;reuse=saved;detection=player;
     }
     public void Start() {
         var thread=new Thread(Run){IsBackground=true,Name="Discord window preview"};
@@ -167,7 +168,7 @@ sealed class MirrorSession {
         thread.Start();
     }
     public bool Publish(Rectangle selection,AreaRequest request=null,bool remember=false) {
-        if(live || cancel.IsSet || reuse!=null || SourceSize.IsEmpty)return false;
+        if(live || cancel.IsSet || reuse!=null || detection!=null || SourceSize.IsEmpty)return false;
         if(request!=null) {
             string value="clear";
             if(remember) {
@@ -196,6 +197,7 @@ sealed class MirrorSession {
                 string state=source.Check(p);
                 if(state!=null)reason=state=="paused"?"unavailable":state;
                 else if(cancel.IsSet)reason="cancelled";
+                else if(detection!=null && (detection.Current==null || source.Fingerprint==null))reason="notfound";
                 else reason=Capture(p);
             }
         } catch(ArgumentException){reason="closed";}
@@ -218,16 +220,24 @@ sealed class MirrorSession {
                 crop=reuse.Crop;
                 live=true;
             }
+            if(detection!=null) {
+                var found=detection.Current;
+                if(found==null || found.Frame!=SourceSize)return "notfound";
+                live=true;
+            }
             var full=new Rectangle(0,0,w,h);
             using(var raw=new Bitmap(w,h,PixelFormat.Format32bppRgb)) {
                 var clock=Stopwatch.StartNew();
                 long due=0,firstDeadline=10000;
+                long layout=0;
+                var confirmed=detection==null?null:new ConfirmedFrames();
                 bool gotFrame=false,streaming=false;
                 while(!cancel.IsSet) {
                     if(cancel.Wait((int)Math.Max(0,due-clock.ElapsedMilliseconds)))break;
                     due=clock.ElapsedMilliseconds+85;
                     string state=source.Check(process);
                     if(state=="paused") {
+                        if(detection!=null)return "changed";
                         if(reuse!=null && !sent)return "unavailable";
                         if(!paused && live)output.WriteLine("PAUSED");
                         paused=true;
@@ -235,6 +245,26 @@ sealed class MirrorSession {
                         continue;
                     }
                     if(state!=null)return state;
+                    PlayerRegion location=null;
+                    if(detection!=null) {
+                        location=detection.Current;
+                        if(location==null || location.Frame!=SourceSize)return "changed";
+                        if(location.Layout!=layout) {
+                            layout=location.Layout;streaming=false;crop=location.Crop;
+                        }
+                        // One frame per tick at most. New video stays buffered
+                        // until a second reading confirms the same crop.
+                        string ready=confirmed.Take(location);
+                        if(ready!=null && !cancel.IsSet) {
+                            var check=detection.Current;
+                            if(check==null)return "changed";
+                            if(check.Layout==layout) {
+                                output.WriteLine("LIVE "+ready);sent=true;
+                                due=clock.ElapsedMilliseconds+85;
+                            }
+                        }
+                        if(!sent && clock.ElapsedMilliseconds>=10000)return "notfound";
+                    }
                     bool publish=live;
                     int result;
                     var bits=raw.LockBits(full,ImageLockMode.WriteOnly,PixelFormat.Format32bppRgb);
@@ -242,7 +272,7 @@ sealed class MirrorSession {
                         if(bits.Stride<=0)return "failed";
                         result=ReadFrame(ctx,bits.Scan0,bits.Stride,w,h);
                     } finally {raw.UnlockBits(bits);}
-                    if(source.Minimized)continue;
+                    if(source.Minimized){if(detection!=null)return "changed";continue;}
                     if(result==-2)return "resized";
                     if(result<0)return "closed";
                     // Drop pooled frames on approval and on resume. Only a new
@@ -261,10 +291,16 @@ sealed class MirrorSession {
                     if(publish) {
                         string jpg=Frame.Jpeg(raw,crop);
                         state=source.Check(process);
-                        if(state=="paused")continue;
+                        if(state=="paused"){if(detection!=null)return "changed";continue;}
                         if(state!=null)return state;
-                        if(!cancel.IsSet){output.WriteLine("LIVE "+jpg);sent=true;}
-                        due=clock.ElapsedMilliseconds+85;
+                        if(detection!=null) {
+                            var check=detection.Current;
+                            if(check==null)return "changed";
+                            if(check.Layout==location.Layout)confirmed.Store(check,jpg);
+                        } else {
+                            if(!cancel.IsSet){output.WriteLine("LIVE "+jpg);sent=true;}
+                            due=clock.ElapsedMilliseconds+85;
+                        }
                     } else {
                         Put(Frame.Scale(raw,full,new Size(960,540)));
                     }

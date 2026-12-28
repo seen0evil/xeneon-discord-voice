@@ -10,8 +10,8 @@ using System.Windows.Forms;
 
 [assembly:AssemblyTitle("Discord Voice · Stream Mirror")]
 [assembly:AssemblyDescription("Mirror a selected Discord window in your XENEON EDGE widget")]
-[assembly:AssemblyVersion("0.4.0.0")]
-[assembly:AssemblyFileVersion("0.4.0.0")]
+[assembly:AssemblyVersion("0.5.0.0")]
+[assembly:AssemblyFileVersion("0.5.0.0")]
 
 sealed class CropView : Control {
     Bitmap frame;
@@ -301,7 +301,8 @@ sealed class Picker : Form {
             using(var scaled=Frame.Scale(input,new Rectangle(0,0,1920,1080),new Size(960,540)))
                 if(scaled.Size!=new Size(960,540))return 10;
         }
-        return AreaTests.Run();
+        int areaResult=AreaTests.Run();
+        return areaResult==0?Detection.Test():areaResult;
     }
     // A successful repeat never constructs, activates, or moves a form. All
     // mismatches before the first published frame return to manual selection.
@@ -319,7 +320,7 @@ sealed class Picker : Form {
             return gone.IsSet?"cancelled":running.Sent?reason:null;
         }
     }
-    static string Run(TextWriter output,bool areaMode) {
+    static string Run(TextWriter output,bool areaMode,bool detectMode) {
         var input=Console.OpenStandardInput();
         AreaRequest request=areaMode?AreaRequest.Read(input):null;
         if(areaMode && request==null)return "cancelled";
@@ -332,6 +333,7 @@ sealed class Picker : Form {
             Thread.Sleep(1500);Environment.Exit(0);
         })){IsBackground=true,Name="Voice companion lifetime"};
         parent.Start();
+        if(detectMode)return Detection.Run(WindowSource.Find(true),output,gone);
         string result=TryReuse(request,output,gone);
         if(result!=null)return result;
         if(gone.IsSet)return "cancelled";
@@ -349,7 +351,8 @@ sealed class Picker : Form {
     static int Main(string[] args) {
         if(args.Length==1 && args[0]=="--self-test")return Test();
         bool areaMode=args.Length==1 && args[0]=="--area";
-        if(args.Length!=0 && !areaMode)return 64;
+        bool detectMode=args.Length==1 && args[0]=="--detect";
+        if(args.Length!=0 && !areaMode && !detectMode)return 64;
         string end="failed";
         try {
             using(var writer=new StreamWriter(Console.OpenStandardOutput(),Encoding.ASCII,65536){AutoFlush=true,NewLine="\n"}) {
@@ -358,7 +361,7 @@ sealed class Picker : Form {
                     Application.EnableVisualStyles();
                     Application.SetCompatibleTextRenderingDefault(false);
                     Application.SetUnhandledExceptionMode(UnhandledExceptionMode.ThrowException);
-                    end=Run(writer,areaMode);
+                    end=Run(writer,areaMode,detectMode);
                 } finally {writer.WriteLine("END "+end);}
             }
             return 0;

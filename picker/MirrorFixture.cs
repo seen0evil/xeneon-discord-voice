@@ -141,7 +141,53 @@ sealed class MirrorFixture : Form {
             }
         }
     }
+    // This test build replaces the external UIA helper with fixed geometry.
+    // It never opens, queries or captures the supplied handle.
+    static int Stub(bool follow) {
+        for(int i=0;i<8;i++) {
+            Console.WriteLine(i<4?"FOUND 240 0 240 270 480 270":"FOUND 0 0 240 270 480 270");
+            Console.Out.Flush();
+            if(!follow)return 0;
+            Thread.Sleep(300);
+        }
+        Console.WriteLine("NONE");
+        return 0;
+    }
+    static int DetectFixture(MirrorFixture panel,int test) {
+        panel.Text="Player detection fixture";
+        panel.ClientSize=test==1?new Size(490,270):new Size(480,270);
+        Pump(panel);
+        var source=WindowSource.OwnPanel(panel.Handle);
+        var windows=test==0?new[]{source,source}:new[]{source};
+        string result=null;
+        using(var gone=new ManualResetEventSlim())
+        using(var buffer=new StringWriter()) {
+            var controller=new Thread(new ThreadStart(delegate{result=Detection.Run(windows,buffer,gone);}));
+            controller.IsBackground=true;controller.Start();
+            var clock=Stopwatch.StartNew();
+            while(controller.IsAlive && clock.ElapsedMilliseconds<8000)Pump(panel);
+            if(controller.IsAlive){gone.Set();return 61;}
+            if(test<2)return result=="notfound" && buffer.ToString().Length==0?0:62+test;
+            if(result!="changed")return 64;
+            int before=0,after=0;
+            foreach(var line in buffer.ToString().Split(new[]{'\r','\n'},StringSplitOptions.RemoveEmptyEntries)) {
+                if(!line.StartsWith("LIVE ",StringComparison.Ordinal))return 65;
+                using(var data=new MemoryStream(Convert.FromBase64String(line.Substring(5))))
+                using(var jpeg=new Bitmap(data)) {
+                    if(jpeg.Size!=new Size(240,270))return 66;
+                    var c=jpeg.GetPixel(120,135);
+                    if(c.G>c.B+40 && after==0)before++;
+                    else if(c.B>c.G+40)after++;
+                    else return 67;
+                }
+            }
+            if(before==0 || after==0 || before+after>29)return 68;
+            Console.WriteLine("Confirmed right crop, then left crop. Frames: "+before+", "+after+".");
+            return 0;
+        }
+    }
     [STAThread] static int Main(string[] args) {
+        if(args.Length==2 && (args[0]=="--window" || args[0]=="--follow"))return Stub(args[0]=="--follow");
         if(args.Length!=1 || args[0]!="--synthetic")return 64;
         SetProcessDPIAware();
         using(var panel=new MirrorFixture{Text="Fixture",FormBorderStyle=FormBorderStyle.None,ShowInTaskbar=false,
@@ -152,6 +198,12 @@ sealed class MirrorFixture : Form {
                 int result=Verify(panel,scenario);
                 Console.WriteLine(scenario+(result==0?" PASS":" FAIL at check "+result));
                 if(result!=0)return result;
+            }
+            for(int i=0;i<3;i++) {
+                int status=DetectFixture(panel,i);
+                Console.WriteLine(new[]{"Ambiguous player","Mismatched source","Detection and layout change"}[i]+
+                    (status==0?" PASS":" FAIL at check "+status));
+                if(status!=0)return status;
             }
             return 0;
         }

@@ -94,6 +94,7 @@ test('preflight, origin, host, pairing, method and exact routes', async t => {
   assert.equal((await send('/state', 'GET', { Host: 'external.example', 'X-Voice-Key': key })).code, 403);
   assert.match(pre.headers['access-control-allow-headers'], /X-Mirror-Id/i);
   assert.match(pre.headers['access-control-allow-headers'], /X-Mirror-Area/i);
+  assert.match(pre.headers['access-control-allow-headers'], /X-Mirror-Mode/i);
   for (const route of ['/state','/mute','/deafen','/call','/share','/watch','/watch/stop','/frame']) {
     const method = route === '/state' || route === '/frame' ? 'GET' : 'POST';
     const a = await send(route, method, { Cookie: 'key=' + key });
@@ -325,9 +326,9 @@ const frame = n => Buffer.from([0xff,0xd8,n,0xff,0xd9]);
 const packet = n => 'LIVE '+frame(n).toString('base64')+'\r\n';
 async function captureTest(t) {
   const opened=[], output=[], time=timeMachine();
-  const app=await fake(t,null,{time, emit:e=>output.push(e), openMirror(useArea) {
+  const app=await fake(t,null,{time, emit:e=>output.push(e), openMirror(useArea,detect) {
     const child=Object.assign(new EventEmitter(), {
-      stdout:new PassThrough(),stdin:new PassThrough(),useArea,killed:false,kill(){this.killed=true;}
+      stdout:new PassThrough(),stdin:new PassThrough(),useArea,detect,killed:false,kill(){this.killed=true;}
     });
     opened.push(child);
     return child;
@@ -442,6 +443,33 @@ test('invalid or oversized pipe output and cancelled dialog never send video', a
   assert.match((await a.frame()).body.error,/cancelled/);
 });
 const savedCrop = Buffer.alloc(430, 249).toString('base64');
+test('detection is explicit, cannot carry a saved area or inject options, and aborts on lost detection',async t=>{
+  const a=await captureTest(t);
+  const detect=(id=first,extra={})=>a.send('/watch','POST',{...mirrorHeaders(id),'X-Mirror-Mode':'detect',...extra});
+  assert.equal((await a.send('/state')).body.mirrorDetect,true);
+  assert.equal((await detect(first,{'X-Mirror-Area':'new'})).code,400);
+  assert.equal((await detect(first,{'X-Mirror-Mode':'--foo'})).code,400);
+  assert.equal(a.opened.length,0);
+  assert.equal((await detect()).code,200);
+  const task=a.opened[0];
+  assert.ok(task.detect && !task.useArea);
+  assert.equal(task.stdin.read(),null);
+  assert.equal((await a.frame()).headers['x-mirror-state'],'matching');
+  task.stdout.write(packet(1));
+  assert.deepEqual((await a.frame()).body,frame(1));
+  task.stdout.write(packet(2)+'END changed\n');
+  assert.equal(task.killed,true);
+  assert.match((await a.frame()).body.error,/no longer/);
+  await detect(other);
+  a.opened.at(-1).stdout.write('END notfound\n');
+  assert.match((await a.frame(other)).body.error,/Focus/);
+  await detect();
+  a.opened.at(-1).stdout.write('AREA '+savedCrop+'\n'+packet(3));
+  assert.equal((await a.frame()).code,410);
+  await detect(other);
+  await a.time.tick(8000);await a.frame(other);await a.time.tick(7001);
+  assert.ok(a.opened.at(-1).killed);
+});
 test('area setup is opt-in, returns the protected selection on the first delivered frame only', async t=>{
   const a=await captureTest(t);
   assert.equal((await a.send('/state')).body.mirrorArea,true);

@@ -1,8 +1,8 @@
 # Discord Voice for XENEON EDGE
 
-**0.4.0 · Windows x64 · iCUE 5.54 or later**
+**0.5.0 · Windows x64 · iCUE 5.54 or later**
 
-You can save a video crop once per voice channel. The next time you play a stream in the same spot in Discord, tap **Watch saved area** on the EDGE. The preview appears inside **Streams** without moving any window. Joining a call alone never starts the mirror.
+**Find playing stream** locates one large, focused Go Live video in Discord Desktop. The preview appears inside **Streams** without moving any window. You decide when to start it. Joining a call alone never starts the mirror.
 
 ## Update from an earlier version
 
@@ -10,16 +10,30 @@ You can save a video crop once per voice channel. The next time you play a strea
 2. Keep the new folder together and open [Discord Voice.exe](Discord%20Voice.exe). It uses your saved application ID and pairing key. Turn on **Start with Windows** again if you want it. No console window is needed.
 3. Click **Open iCUE widget** to import the [new widget](Discord-Voice.icuewidget). Use the updated Discord Voice on your EDGE. If it starts in Demo, tap the gear and choose **View call** or **Pair with PC**. For a pairing request, approve only if the six digits match in both places.
 
-Use version 0.4.0 of both the companion and widget to save a crop. Version 0.3.0 still uses the manual picker. The app cannot recover a crop made in that version.
+Use version 0.5.0 of both the companion and widget to find a playing stream. Earlier versions still offer the controls they support.
 
-## Save the video area once
+## Find the video automatically
+
+1. In the main Discord Desktop window, start watching a Go Live stream. Click the video to make it the large, focused player in your call. Leave it open. A tiny floating preview or a grid of several equal videos will not work.
+2. Tap **Watch stream → Find playing stream** on the EDGE. If you have a saved crop, use **Saved area → Find playing stream** beside the Streams heading. The saved crop stays unchanged.
+3. Tap the video to fill the widget or return to the call controls. **Stop** or **Stop stream preview** in the Windows tray ends the mirror. Stop playback in Discord separately.
+
+[Preview the new Watch menu](Find-stream.png) · [See the widget with sample video artwork](Streams.png)
+
+**How detection works.** The companion looks for matching video, focus and stream-quality controls using Windows accessibility information. It checks that the player is inside the Discord window and waits for matching positions before starting. Windows captures the Discord window locally in memory. The companion sends just the detected rectangle to the widget. Overlays and any other content inside that area can appear on the EDGE. The stream’s audio stays in Discord.
+
+**When detection stops.** The companion stops if the view becomes ambiguous, the player disappears, Discord is minimized, the call changes or the outer window is resized. Repeat **Find playing stream** after resizing. Inside a fixed-size window it can follow the video as Discord adjusts its layout. If it refuses to start, make sure you’re in the large call view, wait a moment and try again. The feature is experimental and depends on Discord’s layout. **Choose window** remains available for manual selection.
+
+**What was tested.** A live Discord player was located at two different sizes, and a brief local capture returned cropped video frames. The widget’s display and controls were tested separately with simulated frames. The physical EDGE has not been verified with the new build.
+
+## Optional manual crop
 
 1. Open your current call on your regular monitor in Discord Desktop. Select the person sharing and start **Watch Stream** in Discord. Set the window to the size you want to keep.
 2. On the EDGE tap **Watch stream** or the tile under **Streams**, then **Choose window**. This works even if Discord does not report a streamer’s name.
 3. On your regular monitor select the Discord window and click **Preview window**. Drag a box around the video, leaving out the channel list and chat. Check **Remember this area** and click **Show in widget**. Wait for the picture to appear. The option only works with a crop smaller than the full window and a recognized Discord installation.
 4. Tap the video to fill the widget. Tap it again to return to the call controls. **Stop** or the tray menu’s **Stop stream preview** ends the mirror and keeps your saved crop. To stop watching or change the stream itself, use Discord.
 
-## Next time
+## Reuse a manual crop
 
 Start the stream in Discord. Check that the video is in the same spot, then tap **Watch saved area** or the stream tile. Tapping a tile mirrors the saved area regardless of whose name is on the tile. To switch streamers, switch the video in Discord.
 

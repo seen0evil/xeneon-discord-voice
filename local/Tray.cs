@@ -16,8 +16,8 @@ using System.Reflection;
 
 [assembly: AssemblyTitle("Discord Voice for XENEON EDGE")]
 [assembly: AssemblyDescription("Personal call companion")]
-[assembly: AssemblyVersion("0.4.0.0")]
-[assembly: AssemblyFileVersion("0.4.0.0")]
+[assembly: AssemblyVersion("0.5.0.0")]
+[assembly: AssemblyFileVersion("0.5.0.0")]
 
 sealed class Setup {
     public string clientId {get;set;}
@@ -301,7 +301,7 @@ sealed class VoiceTray : Form {
         var codeBox=Put(content,new Panel{BackColor=Card},26,133,474,80);
         var digits=L(codeBox,code.Substring(0,3)+" "+code.Substring(3),0,0,474,80,40,true,Mint);
         digits.TextAlign=ContentAlignment.MiddleCenter;
-        L(content,"This widget can see your call and control audio. A stream preview requires a separate window selection.",25,222,470,51,14,false,Muted);
+        L(content,"This widget can see your call, control audio and request a preview of the focused Discord stream.",25,222,470,51,14,false,Muted);
         var deny=B(content,"Decline",26,293,157,48,delegate{EndPair(false);});
         B(content,"Codes match · Pair",193,293,307,48,delegate{EndPair(true);},true);
         Reveal();deny.Focus();
@@ -344,7 +344,7 @@ sealed class VoiceTray : Form {
                 var value=data["state"];
                 stopMirror.Enabled=value!="off";
                 icon.Text="Discord Voice · "+(value=="off"?phase:
-                    value=="matching"?"Matching saved area":value=="choosing"?"Choosing stream area":value=="paused"?"Preview paused":"Stream preview active");
+                    value=="matching"?"Finding stream area":value=="choosing"?"Choosing stream area":value=="paused"?"Preview paused":"Stream preview active");
             }
             if(type=="pair")PairPage(data["id"],data["code"]);
             if(type=="pairEnded") {

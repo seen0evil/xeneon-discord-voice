@@ -1,4 +1,4 @@
-# Discord Voice 0.4.0 source
+# Discord Voice 0.5.0 source
 
 Normal use needs the supplied files, Discord Desktop, iCUE and Node.js 22 or newer. **Setup.md** in the parent folder covers installation. The editable widget and artwork are under **widget**. The signed-in Discord account and user configuration are not needed for any of these tests.
 
@@ -15,8 +15,9 @@ $framework = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319'
 & "$framework\csc.exe" /target:winexe /nologo /optimize+ /codepage:65001 /win32icon:local\Voice.ico /resource:widget\assets\dusk.png,dusk.png '/out:..\Discord Voice.exe' /reference:System.Windows.Forms.dll /reference:System.Drawing.dll /reference:System.Web.Extensions.dll local\Tray.cs
 & "$framework\csc.exe" /nologo /target:winexe /optimize+ /out:..\Companion\CallWindow.exe /reference:"$framework\WPF\UIAutomationClient.dll" /reference:"$framework\WPF\UIAutomationTypes.dll" /reference:"$framework\WPF\WindowsBase.dll" local\CallWindow.cs
 .\capture\build.ps1 -BuildTest
+.\picker\PlayerBuild.ps1
 .\picker\build.ps1 -WithFixture
-Copy-Item -LiteralPath picker\StreamMirror.exe,capture\StreamCapture.dll,local\bridge.cjs,local\mirror.cjs,local\rpc.cjs -Destination ..\Companion
+Copy-Item -LiteralPath picker\StreamMirror.exe,picker\PlayerProbe.exe,capture\StreamCapture.dll,local\bridge.cjs,local\mirror.cjs,local\rpc.cjs -Destination ..\Companion
 ~~~
 
 ## Verify
@@ -28,11 +29,16 @@ node --test deck.test.cjs local/bridge.test.cjs local/rpc.test.cjs
 node behavior.cjs
 node render.cjs
 node integration.cjs ../Discord-Voice-Preview.html
+.\picker\PlayerProbe.exe --self-test
 .\capture\SelfTest.exe --synthetic
 .\picker\MirrorFixture.exe --synthetic
 ~~~
 
 ## Data flow
+
+**Focused player.** On an explicit Find playing stream request, the widget sends X-Mirror-Mode set to detect on the start request only. The Windows helper filters for Discord installations and launches PlayerProbe using a local handle. The probe reads visible group classes and bounds through UI Automation. It requires the focused video frame, video container, controls and stream quality indicator to agree. A unique target and two consistent readings are required at startup. This heuristic depends on the current desktop UI and can fail after a Discord update.
+
+The detector uses physical pixels relative to the DWM extended frame, verifies the dimensions against Windows Graphics Capture and sends confirmed crop coordinates over redirected pipes. Pending images are held in memory until another sample agrees. A layout change discards unconfirmed frames. Missing or stale metadata ends the stream. A new request is required after window size changes. The test fixture uses its own simulated player metadata. It never starts the live probe.
 
 The tray supplies settings to the Node child over redirected pipes. A paired widget begins a mirror session with a new per-view ID. On a manual request the user chooses a Discord window, previews it, then opts into saving a crop. On Show in widget the picker sends the result and JPEG frames through its pipe. The bridge retains the newest pending frame. The authenticated widget fetches and decodes one image at a time into a canvas.
 

@@ -14,10 +14,10 @@ process.chdir(__dirname);
   ]},mute:false,deaf:false};
   let publish, prompt, source;
   const areaToken=randomBytes(384).toString('base64');
-  const guardHeaders=[];
+  const guardHeaders=[],detectHeaders=[];
   const app=createBridge({key,clientId:'123456789012345678',emit:e=>{if(e.type==='pair')prompt=e;},
-    openMirror(useArea){
-      source=Object.assign(new EventEmitter(),{stdout:new PassThrough(),stdin:new PassThrough(),stopped:false,useArea,kill(){this.stopped=true;}});
+    openMirror(useArea,detect){
+      source=Object.assign(new EventEmitter(),{stdout:new PassThrough(),stdin:new PassThrough(),stopped:false,useArea,detect,kill(){this.stopped=true;}});
       return source;
     },connect:async({onUpdate})=>{
     onUpdate(fixture);publish=onUpdate;
@@ -36,6 +36,7 @@ process.chdir(__dirname);
       if(!r.url().startsWith('http://127.0.0.1:'))return;
       if(r.url().includes(areaToken)||r.url().includes(key))errors.push('Private data in URL');
       if(r.headers()['x-mirror-area'])guardHeaders.push([new URL(r.url()).pathname,r.method()]);
+      if(r.headers()['x-mirror-mode'])detectHeaders.push([new URL(r.url()).pathname,r.method(),r.headers()['x-mirror-mode']]);
     });
     const fs=require('node:fs');
     const built=fs.readFileSync(process.argv[2]||'../outputs/Discord-Voice-Preview.html','utf8');
@@ -116,6 +117,28 @@ process.chdir(__dirname);
       }
       throw Error('Expected new canvas pixel on channel '+channel);
     };
+    async function find(saved=false) {
+      const old=source;
+      if(saved)await el('#areaOptions').click();
+      else await el('#controls button').nth(3).click();
+      await el('#findStream').waitFor();
+      await p.locator('iframe').screenshot({path:saved?'find-saved.png':'find.png'});
+      await el('#findStream').click();
+      await el('#mirrorPlayer[data-method=detect][data-state=matching]').waitFor();
+      for(let i=0;i<40 && old===source;i++)await p.waitForTimeout(50);
+      assert.notEqual(source,old);
+      assert.equal(source.detect,true);
+      assert.equal(source.useArea,false);
+      assert.equal(source.stdin.read(),null);
+    }
+    await find();
+    send(a);await live();await color(0);
+    send(art);await p.waitForTimeout(190);
+    await p.locator('iframe').screenshot({path:'found.png'});
+    source.stdout.write('END changed\n');
+    await player.waitFor({state:'hidden'});
+    assert.equal(await canvas.evaluate(el=>el.width),1);
+    assert.equal(await el('#areaOptions').isVisible(),false);
     await start();
     source.stdout.write('AREA '+areaToken+'\n');
     send(a);await live();await color(0);
@@ -163,6 +186,9 @@ process.chdir(__dirname);
     }
     await stop();
     await el('#areaOptions').waitFor();
+    await find(true);send(b);await live();await color(1);await stop();
+    await el('#areaOptions').waitFor();
+    assert.ok(await el('body').evaluate((e,token)=>JSON.stringify(localStorage).includes(token),areaToken));
     // Reload simulates opening iCUE next time. Joining should not start capture.
     await p.reload();
     await f.getByText('The Library',{exact:true}).waitFor();
@@ -204,6 +230,11 @@ process.chdir(__dirname);
     // Discord frequently omits the optional stream flag. Playback still works.
     fixture.channel.users[2].stream=false;publish(fixture);
     await el('#streamList .emptyStream').waitFor();
+    await find();
+    source.stdout.write('END notfound\n');
+    await player.waitFor({state:'hidden'});
+    assert.equal(await el('#areaOptions').isVisible(),false);
+    assert.equal(source.stopped,true);
     await start();source.stdout.write('AREA '+areaToken+'\n');send(art);await live();await stop();
     await start('saved');send(art);await live();
     await p.waitForTimeout(200);
@@ -217,11 +248,12 @@ process.chdir(__dirname);
     await el('#chooseSource').waitFor();
     assert.equal(source,before);await el('#close').click();
     assert.equal(guardHeaders.length,7);
+    assert.deepEqual(detectHeaders,Array(3).fill(['/watch','POST','detect']));
     assert.ok(guardHeaders.every(([url,verb])=>url==='/watch' && verb==='POST'));
     fixture.channel=null;publish(fixture);
     await f.getByText('Join a voice channel',{exact:true}).waitFor();
     assert.equal(await el('#controls button:disabled').count(),4);
     assert.deepEqual(errors,[]);
-    console.log('PASS preview, pairing, audio, share, changing JPEG pixels, pause/resume, expand, 8 sizes, stop, absent stream flags, call switch and disconnect');
+    console.log('PASS preview, pairing, audio, share, detected / manual / saved playback, missing markers and lost video, changing JPEG pixels, pause, expand, 8 sizes, channel switch and disconnect');
   } finally {await browser.close();app.close();}
 })().catch(err=>{console.error(err.message);process.exitCode=1});

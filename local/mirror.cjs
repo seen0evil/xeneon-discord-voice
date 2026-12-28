@@ -3,14 +3,16 @@ const path = require('node:path');
 const {spawn} = require('node:child_process');
 const {timingSafeEqual, createHmac} = require('node:crypto');
 
-function launchMirror(useArea) {
+function launchMirror(useArea, detect) {
   // Fixed sibling GUI app, no URL, token, HWND or command from HTTP.
-  return spawn(path.join(__dirname, 'StreamMirror.exe'), useArea ? ['--area'] : [], {
+  return spawn(path.join(__dirname, 'StreamMirror.exe'), detect ? ['--detect'] : useArea ? ['--area'] : [], {
     shell: false, cwd: __dirname, stdio: ['pipe','pipe','ignore']
   });
 }
 const reasons = new Map([
   ['cancelled','Window selection cancelled.'],
+  ['notfound','Focus one playing stream in Discord, or choose a window manually.'],
+  ['lost','Stream no longer in view. Focus it in Discord and try again.'],
   ['closed','The Discord window closed.'],
   ['resized','Discord changed size. Choose the video area again.'],
   ['unavailable','Window capture is unavailable. Restore Discord and try again.'],
@@ -56,7 +58,7 @@ function createMirror({key, time, emit, openMirror = launchMirror}) {
     emit({type:'mirror', state});
   }
   function line(m, s) {
-    if (s.startsWith('END ')) return end(m, s.slice(4));
+    if (s.startsWith('END ')) return end(m, m.detect && s==='END changed'?'lost':s.slice(4));
     if (m.useArea && (m.state === 'matching' || m.state === 'choosing')) {
       if (s === 'PICKING') {
         update(m,'choosing');
@@ -81,17 +83,21 @@ function createMirror({key, time, emit, openMirror = launchMirror}) {
     m.frame = bytes;
     update(m,'live');
   }
-  function start(id, channelId, area, reply) {
+  function start(id, channelId, area, mode, reply) {
     if (active) return reply(409,{error:'Stop the current preview first.'});
     if (matches(id,last)) return reply(409,{error:'Please start a new preview.'});
     const useArea = area !== undefined;
+    const detect = mode === 'detect';
+    if (mode !== undefined && (!detect || useArea)) {
+      return reply(400,{error:'Choose one source mode.'});
+    }
     if (useArea && area !== 'new' && !validArea(area)) {
       return reply(400,{error:'Choose a new stream area.'});
     }
     let child;
-    try { child = openMirror(useArea); }
+    try { child = openMirror(useArea,detect); }
     catch { return reply(503,{error:reasons.get('missing')}); }
-    const m = active = {id:Buffer.from(id, 'hex'),child,channelId,useArea,frame:null,pending:''};
+    const m = active = {id:Buffer.from(id, 'hex'),child,channelId,useArea,detect,frame:null,pending:''};
     child.once('error', () => end(m,'missing'));
     child.once('close', () => end(m,'closed'));
     child.stdout.on('error', () => end(m,'failed'));
@@ -109,8 +115,8 @@ function createMirror({key, time, emit, openMirror = launchMirror}) {
       }
     });
     touch(m);
-    m.deadline = time.after(() => end(m,'timeout'),180000);
-    update(m, useArea && area !== 'new' ? 'matching' : 'choosing');
+    m.deadline = time.after(() => end(m,detect?'notfound':'timeout'),detect?15000:180000);
+    update(m, detect || (useArea && area !== 'new') ? 'matching' : 'choosing');
     if (useArea) {
       // Bind reuse to this pairing and the current RPC channel. Neither the
       // channel ID nor the pairing key is made available to the capture helper.
@@ -125,7 +131,7 @@ function createMirror({key, time, emit, openMirror = launchMirror}) {
     if (req.method !== (req.url === '/frame' ? 'GET' : 'POST')) return reply(405,{error:'Method not allowed.'});
     if (req.url === '/watch' && !channelId) return reply(409,{error:'Join a Discord voice channel first.'});
     if (!validId(id)) return reply(403,{error:'Update the Discord Voice widget and companion.'});
-    if (req.url === '/watch') return start(id,channelId,req.headers['x-mirror-area'],reply);
+    if (req.url === '/watch') return start(id,channelId,req.headers['x-mirror-area'],req.headers['x-mirror-mode'],reply);
     const m = active;
     if (!matches(id,m)) return reply(410,{error:matches(id,last) ? last.reason : reasons.get('stopped')});
     if (req.url === '/watch/stop') {

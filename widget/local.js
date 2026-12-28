@@ -73,6 +73,7 @@ window.callLink = (() => {
   // binds the picker, frames and stop call, including any late unload cleanup.
   let mirror=null;
   const updateHint='Update the Discord Voice companion on this PC to watch in Streams.';
+  const detectHint='Finding a stream needs Discord Voice 0.5.0 or later. You can still choose a window manually.';
   // The companion owns the encrypted crop record. Treat it as opaque bytes.
   const validArea=value=>typeof value==='string' && value.length>0 && value.length<=2048 &&
     value.length%4===0 && /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(value);
@@ -90,8 +91,10 @@ window.callLink = (() => {
     session.ended(message);
   }
   function mirrorFetch(session,path,timeout,area='') {
-    // Never mutate the shared frame/stop headers with the saved area.
-    const headers=path==='watch' && area?{...session.headers,'X-Mirror-Area':area}:session.headers;
+    // Start options are mutually exclusive and never go to /frame or /watch/stop.
+    let headers=session.headers;
+    if(path==='watch' && session.detect) headers={...headers,'X-Mirror-Mode':'detect'};
+    else if(path==='watch' && area) headers={...headers,'X-Mirror-Area':area};
     return fetch(endpoint+path,{
       method:path==='frame'?'GET':'POST',headers,credentials:'omit',
       redirect:'error',cache:'no-store',referrerPolicy:'no-referrer',
@@ -118,7 +121,7 @@ window.callLink = (() => {
         if(state==='choosing' || state==='paused' || state==='matching') {
           if(state==='choosing') session.manual=true;
           session.lastFrame=0;
-          session.status(state);
+          session.status(session.detect && state==='choosing'?'matching':state);
         } else if(!session.lastFrame || start-session.lastFrame>3000) session.status('waiting');
       } else if(response.status===200 && /^image\/jpeg(?:;|$)/i.test(response.headers.get('Content-Type')||'')) {
         // Pass in-memory bytes straight to the decoder. No blob URLs or data URLs.
@@ -153,11 +156,12 @@ window.callLink = (() => {
       if(mirror===session) stopMirror('Video interrupted. Check Discord Voice on your PC and try again.');
     }
   }
-  async function watch({status,frame,ended,area='',remember=()=>{}}) {
+  async function watch({status,frame,ended,area='',detect=false,remember=()=>{}}) {
     if(mirror) return;
     if(!key || !current?.channel || current.mirror!==true) return ended(updateHint);
+    if(detect && (detect!==true || area || current.mirrorDetect!==true)) return ended(detectHint);
     if(typeof createImageBitmap!=='function') return ended('Update iCUE to enable video playback.');
-    const session=mirror={controller:new AbortController(),channel:current.channel.id,status,frame,ended,remember};
+    const session=mirror={controller:new AbortController(),channel:current.channel.id,status,frame,ended,remember,detect};
     try {
       const id=Array.from(crypto.getRandomValues(new Uint8Array(16)),n=>n.toString(16).padStart(2,'0')).join('');
       session.headers={'X-Voice-Key':key,'X-Mirror-Id':id};
@@ -167,12 +171,13 @@ window.callLink = (() => {
       if(mirror!==session) return;
       if(!fresh.connected || fresh.channel?.id!==session.channel) return stopMirror('The active call changed.');
       if(fresh.mirror!==true) return stopMirror(updateHint);
-      session.supportsAreas=current?.mirrorArea===true && fresh.mirrorArea===true;
+      if(detect && (current?.mirrorDetect!==true || fresh.mirrorDetect!==true)) return stopMirror(detectHint);
+      session.supportsAreas=!detect && current?.mirrorArea===true && fresh.mirrorArea===true;
       if(area && (!session.supportsAreas || !validArea(area))) {
         return stopMirror('Saved areas need Discord Voice 0.4.0 or later. Choose a window manually.');
       }
       session.area=area;
-      session.manual=!area;
+      session.manual=!detect && !area;
       session.started=true;
       const response=await mirrorFetch(session,'watch',6500,session.supportsAreas?(area || 'new'):'');
       if(mirror!==session) return;
@@ -180,10 +185,10 @@ window.callLink = (() => {
       const data=await response.json();
       if(mirror!==session) return;
       if(data?.status!=='choosing') return stopMirror(updateHint);
-      status(area?'matching':'choosing');
+      status(detect || area?'matching':'choosing');
       nextFrame(session);
     } catch {
-      if(mirror===session) stopMirror('Couldn’t open the window picker. Check Discord Voice on this PC.');
+      if(mirror===session) stopMirror(detect?'Couldn’t find a playing stream. Check Discord Voice on this PC.':'Couldn’t open the window picker. Check Discord Voice on this PC.');
     }
   }
   function stop() {
@@ -207,7 +212,8 @@ window.callLink = (() => {
     }};
   }
   function publish(data) {
-    if(mirror && (data.channel?.id!==mirror.channel || data.mirror!==true)) stopMirror();
+    if(mirror && (data.channel?.id!==mirror.channel || data.mirror!==true ||
+        (mirror.detect && data.mirrorDetect!==true))) stopMirror();
     const json=JSON.stringify(data);
     if(latest!==json) {latest=json;current=data;onChange(data);}
   }
@@ -221,6 +227,7 @@ window.callLink = (() => {
     if(data.connected) {
       data.mirror=path==='state'?json.mirror===true:current?.mirror===true;
       data.mirrorArea=data.mirror && (path==='state'?json.mirrorArea===true:current?.mirrorArea===true);
+      data.mirrorDetect=data.mirror && (path==='state'?json.mirrorDetect===true:current?.mirrorDetect===true);
     }
     return data;
   }
