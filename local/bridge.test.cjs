@@ -68,9 +68,13 @@ async function fake(t, fn, extra = {}) {
   function send(url, method = 'GET', headers = { 'X-Voice-Key': key }) {
     return new Promise((resolve, reject) => {
       const req = http.request({ hostname: address, port, path: url, method, headers }, res => {
-        let body = '';
-        res.on('data', chunk => body += chunk);
-        res.on('end', () => resolve({ code: res.statusCode, headers: res.headers, body: body ? JSON.parse(body) : null }));
+        const chunks = [];
+        res.on('data', chunk => chunks.push(chunk));
+        res.on('end', () => {
+          const body = Buffer.concat(chunks);
+          resolve({ code: res.statusCode, headers: res.headers, body: res.headers['content-type']==='image/jpeg' ?
+            body : body.length ? JSON.parse(body.toString()) : null });
+        });
       });
       req.on('error', reject);
       req.end();
@@ -88,8 +92,9 @@ test('preflight, origin, host, pairing, method and exact routes', async t => {
   assert.match(pre.headers['access-control-allow-headers'], /X-Voice-Request/i);
   assert.equal(pre.headers['access-control-allow-credentials'], undefined);
   assert.equal((await send('/state', 'GET', { Host: 'external.example', 'X-Voice-Key': key })).code, 403);
-  for (const route of ['/state','/mute','/deafen','/call','/share','/watch']) {
-    const method = route === '/state' ? 'GET' : 'POST';
+  assert.match(pre.headers['access-control-allow-headers'], /X-Mirror-Id/i);
+  for (const route of ['/state','/mute','/deafen','/call','/share','/watch','/watch/stop','/frame']) {
+    const method = route === '/state' || route === '/frame' ? 'GET' : 'POST';
     const a = await send(route, method, { Cookie: 'key=' + key });
     assert.equal(a.code, 401);
     assert.equal(a.body.connected, false);
@@ -118,21 +123,21 @@ test('only voice display fields are returned, toggles reflect RPC changes', asyn
 
 test('helper allowlist and exit codes, no launches outside a call', async t => {
   const { send, state, events, launches } = await fake(t);
-  for (const route of ['/share','/call','/watch']) assert.equal((await send(route,'POST')).code, 200);
+  for (const route of ['/share','/call']) assert.equal((await send(route,'POST')).code, 200);
+  assert.equal((await send('/watch','POST')).code,403);
   assert.deepEqual(launches, [
     [path.join(__dirname, 'CallWindow.exe'), ['--share']],
-    [path.join(__dirname, 'CallWindow.exe'), ['--call']],
-    [path.join(__dirname, '..', 'StreamWindow', 'StreamWindow.exe'), []]
+    [path.join(__dirname, 'CallWindow.exe'), ['--call']]
   ]);
   events.exit = 1;
   assert.equal((await send('/share', 'POST')).code, 409);
   events.fail = true;
-  const failed = await send('/watch', 'POST');
+  const failed = await send('/call', 'POST');
   assert.equal(failed.code, 503);
   assert.doesNotMatch(failed.body.message, /hidden/);
   events.onUpdate({ ...state, channel: null });
   for (const route of ['/share','/call','/watch']) assert.equal((await send(route,'POST')).code, 409);
-  assert.equal(launches.length, 4);
+  assert.equal(launches.length, 3);
 });
 
 test('disconnection clears stale state, rejects commands and ignores late updates', async t => {
@@ -313,3 +318,125 @@ test('tray reads redirected fragments, emits no credentials or roster, closes on
   assert.equal(exit,0);
   assert.equal(getBridge().server.listening,false);
 });
+const {EventEmitter} = require('node:events');
+const mirrorHeaders = (id = first) => ({'X-Voice-Key':key,'X-Mirror-Id':id, Origin:'null'});
+const frame = n => Buffer.from([0xff,0xd8,n,0xff,0xd9]);
+const packet = n => 'LIVE '+frame(n).toString('base64')+'\r\n';
+async function captureTest(t) {
+  const opened=[], output=[], time=timeMachine();
+  const app=await fake(t,null,{time, emit:e=>output.push(e), openMirror() {
+    const child=Object.assign(new EventEmitter(), {
+      stdout:new PassThrough(),stdin:new PassThrough(), killed:false,kill(){this.killed=true;}
+    });
+    opened.push(child);
+    return child;
+  }});
+  return {...app,opened,output,time,watch: (id=first)=>app.send('/watch','POST',mirrorHeaders(id)),
+    frame: (id=first)=>app.send('/frame','GET',mirrorHeaders(id)),
+    stop: (id=first)=>app.send('/watch/stop','POST',mirrorHeaders(id))};
+}
+test('Watch needs a paired, local, unique owner and an active call',async t=>{
+  const a=await captureTest(t);
+  assert.equal((await a.send('/state')).body.mirror,true);
+  assert.equal((await a.send('/frame','GET',{'X-Mirror-Id':first})).code,401);
+  assert.equal((await a.send('/watch','POST',{...mirrorHeaders(),Origin:'https://irrelevant.example'})).code,403);
+  assert.equal((await a.watch('bad')).code,403);
+  assert.equal(a.opened.length,0);
+  assert.equal((await a.watch()).body.status,'choosing');
+  assert.equal((await a.watch(other)).code,409);
+  assert.equal(a.opened.length,1);
+  assert.equal((await a.frame(other)).code,410);
+  assert.equal((await a.stop(other)).code,410);
+  assert.equal(a.opened[0].killed,false);
+  const r = await a.frame();
+  assert.equal(r.code,204);
+  assert.equal(r.headers['x-mirror-state'],'choosing');
+  assert.equal(r.headers['cache-control'],'no-store');
+  assert.match(r.headers['access-control-expose-headers'],/X-Mirror-State/i);
+  assert.equal((await a.stop()).body.status,'stopped');
+  assert.ok(a.opened[0].killed);
+  assert.equal((await a.frame()).code,410);
+  assert.equal((await a.watch()).code,409);
+  a.events.onUpdate({...a.state,channel:null});
+  assert.equal((await a.watch(other)).code,409);
+  assert.equal(a.opened.length,1);
+});
+test('consumes only the latest JPEG across pipe boundaries, clears immediately on pause',async t=>{
+  const a=await captureTest(t);
+  await a.watch();
+  const stream=a.opened[0].stdout;
+  stream.write(packet(1)+packet(2).slice(0,5));
+  stream.write(packet(2).slice(5));
+  const r=await a.frame();
+  assert.equal(r.code,200);
+  assert.equal(r.headers['cache-control'],'no-store');
+  assert.equal(r.headers['x-mirror-state'],'live');
+  assert.deepEqual(r.body,frame(2));
+  assert.equal((await a.frame()).code,204);
+  stream.write(packet(3)+'PAUSED\n');
+  const pause=await a.frame();
+  assert.equal(pause.code,204);
+  assert.equal(pause.headers['x-mirror-state'],'paused');
+  stream.write(packet(4));
+  assert.deepEqual((await a.frame()).body,frame(4));
+  stream.write(packet(5)+'END resized\n');
+  assert.match((await a.frame()).body.error,/size/i);
+  assert.deepEqual(a.output.filter(e=>e.type==='mirror').map(e=>e.state),['choosing','live','paused','live','off']);
+  assert.doesNotMatch(JSON.stringify(a.output),new RegExp(first+'|'+key+'|LIVE'));
+});
+test('switch, disconnect, tray stop, helper crash and shutdown discard preview and late output',async t=>{
+  const a=await captureTest(t);
+  await a.watch();
+  const child=a.opened[0];
+  child.stdout.write(packet(1));
+  a.events.onUpdate({...a.state,mute:true});
+  assert.equal(child.killed,false);
+  a.events.onUpdate({...a.state,channel:{...a.state.channel,id:'next'}});
+  assert.equal(child.killed,true);
+  assert.match((await a.frame()).body.error,/left/);
+  await a.watch(other);
+  child.stdout.write(packet(2));
+  child.emit('close',0);
+  assert.equal((await a.frame(other)).code,204);
+  a.bridge.stopMirror();
+  assert.ok(a.opened.at(-1).killed);
+  await a.watch();
+  a.opened.at(-1).emit('error',new Error('private error'));
+  assert.match((await a.frame()).body.error,/StreamMirror/);
+  await a.watch(other);
+  a.events.onError(new Error('disconnect'));
+  assert.ok(a.opened.at(-1).killed);
+  assert.equal((await a.frame(other)).code,410);
+  const b=await captureTest(t);
+  await b.watch();
+  b.bridge.close();
+  assert.ok(b.opened[0].killed);
+});
+test('timeouts only reset on owner frame requests and apply even during window selection',async t=>{
+  const a=await captureTest(t);
+  await a.watch();
+  await a.time.tick(9000);
+  assert.equal((await a.frame()).code,204);
+  await a.time.tick(9000);
+  await a.frame(other);
+  assert.equal(a.opened[0].killed,false);
+  await a.time.tick(1001);
+  assert.equal(a.opened[0].killed,true);
+  assert.match((await a.frame()).body.error,/inactivity/);
+  await a.watch(other);
+  for(let i=0;i<20;i++) {await a.frame(other);await a.time.tick(9100);}
+  assert.equal(a.opened[1].killed,true);
+});
+test('invalid or oversized pipe output and cancelled dialog never send video', async t=>{
+  const a=await captureTest(t);
+  await a.watch();
+  a.opened.at(-1).stdout.write('LIVE invalid\n');
+  assert.equal((await a.frame()).code,410);
+  await a.watch(other);
+  a.opened.at(-1).stdout.write('A'.repeat(2100000));
+  assert.equal((await a.frame(other)).code,410);
+  await a.watch();
+  a.opened.at(-1).stdout.write('END cancelled\r\n');
+  assert.match((await a.frame()).body.error,/cancelled/);
+});
+

@@ -72,11 +72,15 @@ async function main(){
         const [status,json]=pairReplies.shift() || [202,{code:'012345'}];
         return route.fulfill({status,json,headers});
       }
-      if(u.origin===bridge && local && /^\/(state|mute|deafen|call|watch|share)$/.test(u.pathname)){
-        const headers = {'Access-Control-Allow-Origin':'*','Access-Control-Allow-Headers':'X-Voice-Key',
+      if(u.origin===bridge && local && /^\/(state|mute|deafen|call|watch|watch\/stop|frame|share)$/.test(u.pathname)){
+        const headers = {'Access-Control-Allow-Origin':'*','Access-Control-Allow-Headers':'X-Voice-Key, X-Mirror-Id',
+          'Access-Control-Expose-Headers':'X-Mirror-State',
           'Access-Control-Allow-Methods':'GET, POST, OPTIONS','Access-Control-Allow-Private-Network':'true'};
         if(req.method()==='OPTIONS') return route.fulfill({status:204,headers});
         companion.push({path:u.pathname,method:req.method(),headers:req.headers(),body:req.postData(),url:u.href});
+        if(u.pathname==='/frame') return route.fulfill({status:204,headers:{...headers,'X-Mirror-State':'choosing'}});
+        if(u.pathname==='/watch') return route.fulfill({status:200,json:{status:'choosing'},headers});
+        if(u.pathname==='/watch/stop') return route.fulfill({status:200,json:{status:'stopped'},headers});
         if(u.pathname==='/mute') local.mute=!local.mute;
         if(u.pathname==='/deafen') local.deaf=!local.deaf;
         return route.fulfill({status:localStatus, json:local, headers});
@@ -316,14 +320,30 @@ async function main(){
     await sent('/deafen',()=>tap(2));
     assert.deepEqual(await pressed(),['true','true',null,null]);
     await sent('/share',()=>tap(3));
-    await sent('/call',()=>click('#streamList .streamCard'));
-    await tap(4);
+    await click('#streamList .streamCard');
+    assert.match(await text('#sheetTitle'),/Update companion/);
+    assert.equal(await el('#chooseSource').count(),0);
+    await click('#dismissWatch');
+    assert.equal(companion.filter(r=>r.path==='/watch').length,0);
+    local.mirror=true;
+    await p.clock.fastForward(1300);
+    await click('#streamList .streamCard');
     assert.match(await text('#sheetTitle'),/Watch/);
     await sent('/call',()=>click('#callOpen'));
-    await sent('/watch',()=>click('#moveWindow'));
+    await sent('/watch',()=>click('#chooseSource'));
     assert.equal(await el('#sheet[open]').count(),0);
-    assert.deepEqual(companion.filter(r=>r.method==='POST').map(r=>r.path),['/mute','/deafen','/share','/call','/call','/watch']);
-    console.log('PASS personal pairing and active call, speaking and stream flags, mute/deafen, share, call and watch routes');
+    await el('#mirrorPlayer[data-state=choosing]').waitFor();
+    await sent('/watch/stop',()=>tap(4));
+    assert.deepEqual(companion.filter(r=>r.method==='POST').map(r=>r.path),['/mute','/deafen','/share','/call','/watch','/watch/stop']);
+    const session=companion.find(r=>r.path==='/watch').headers['x-mirror-id'];
+    assert.match(session,/^[0-9a-f]{32}$/);
+    assert.equal(await el('#mirrorPlayer[hidden]').count(),1);
+    for(const r of companion)if(['/frame','/watch','/watch/stop'].includes(r.path)){
+      assert.equal(r.headers['x-mirror-id'],session);
+      assert.ok(!r.url.includes(session));
+    }
+    assert.ok(!await p.evaluate(id=>JSON.stringify(localStorage).includes(id),session));
+    console.log('PASS active call controls, legacy companion protection, stream choice and stop, session privacy');
     await tap(4);
     local.channel = {id:idle,name:'Second room',users:[{self:true,name:'Me'}]};
     await p.clock.fastForward(1000);
@@ -360,7 +380,7 @@ async function main(){
     await p.evaluate(()=>{window.pairingCode='';window.icueEvents.onDataUpdated();});
     await mode('Demo');
     for (const r of companion) {
-      assert.equal(r.method,r.path==='/state'?'GET':'POST');
+      assert.equal(r.method,['/state','/frame'].includes(r.path)?'GET':'POST');
       assert.equal(r.url,bridge+r.path);
       assert.equal(r.headers['x-voice-key'],pairing);
       assert.ok(!r.body);
@@ -378,12 +398,14 @@ async function main(){
     assert.deepEqual(await calls(),[]);
     await tap(3); assert.equal(await p.evaluate(()=>document.activeElement.id),'cancelShare');
     await click('#cancelShare'); assert.deepEqual(await calls(),[]);
-    for (const i of [1,2,3,4]) {
+    for (const i of [1,2,3]) {
       await tap(i);
       if(i===3) await click('#allowShare');
       await p.waitForFunction(i=>window.calls.length===i*2,i);
       assert.deepEqual((await calls()).slice(-2),[['test',i-1,true],['test',i-1,false]]);
     }
+    await tap(4); assert.equal(await el('#sheet[open]').count(),1);await click('#close');
+    assert.equal((await calls()).length,6);
     await tap(3);
     await p.evaluate(()=>{window.plugins.Streamdeck.connectionStatus='Disconnected';window.icueEvents.onDataUpdated();});
     assert.equal(await el('#sheet[open]').count(),0);
@@ -392,9 +414,9 @@ async function main(){
     assert.match(await text('#deckStatus'),/reconnect/i);
     await click('#backKeys'); await click('#tryDemo');
     await tap(1); await tap(2); await tap(3);
-    assert.equal((await calls()).length,8);
+    assert.equal((await calls()).length,6);
     assert.deepEqual(errors,[]);
-    console.log('PASS real deck.js with simulated iCUE provider, 4 press/release pairs, sharing confirmation, disconnect safety and demo isolation');
+    console.log('PASS deck.js, three press/release pairs, no fourth key, sharing confirmation, disconnect safety and demo isolation');
   } finally { await browser.close(); }
 }
 main().catch(err=>{ console.error(err);process.exitCode=1; });

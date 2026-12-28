@@ -16,8 +16,8 @@ using System.Reflection;
 
 [assembly: AssemblyTitle("Discord Voice for XENEON EDGE")]
 [assembly: AssemblyDescription("Personal call companion")]
-[assembly: AssemblyVersion("0.2.0.0")]
-[assembly: AssemblyFileVersion("0.2.0.0")]
+[assembly: AssemblyVersion("0.3.0.0")]
+[assembly: AssemblyFileVersion("0.3.0.0")]
 
 sealed class Setup {
     public string clientId {get;set;}
@@ -88,6 +88,7 @@ sealed class VoiceTray : Form {
     readonly bool test;
     readonly float scale;
     NotifyIcon icon;
+    ToolStripItem stopMirror;
     Panel content;
     CheckBox startup;
     Label note, statusTitle, statusBody, pairingHint;
@@ -160,6 +161,8 @@ sealed class VoiceTray : Form {
         if(test)return;
         var menu=new ContextMenuStrip();
         menu.Items.Add("Open Discord Voice",null,delegate{Reveal();});
+        stopMirror=menu.Items.Add("Stop stream preview",null,delegate{Send(new{cmd="stopMirror"});});
+        stopMirror.Enabled=false;
         menu.Items.Add("Reconnect",null,delegate{Retry();});
         menu.Items.Add(new ToolStripSeparator());
         menu.Items.Add("Exit Discord Voice",null,delegate{Quit();});
@@ -298,7 +301,7 @@ sealed class VoiceTray : Form {
         var codeBox=Put(content,new Panel{BackColor=Card},26,133,474,80);
         var digits=L(codeBox,code.Substring(0,3)+" "+code.Substring(3),0,0,474,80,40,true,Mint);
         digits.TextAlign=ContentAlignment.MiddleCenter;
-        L(content,"Pairing lets this widget see your call and control Discord audio on this PC.",25,222,470,51,14,false,Muted);
+        L(content,"This widget can see your call and control audio. A stream preview requires a separate window selection.",25,222,470,51,14,false,Muted);
         var deny=B(content,"Decline",26,293,157,48,delegate{EndPair(false);});
         B(content,"Codes match · Pair",193,293,307,48,delegate{EndPair(true);},true);
         Reveal();deny.Focus();
@@ -326,6 +329,7 @@ sealed class VoiceTray : Form {
     void Status(string state,string message) {
         phase=state;detail=message;
         if(state=="connected" && saved!=null && !saved.approved) {saved.approved=true;Persist();}
+        if(state!="connected" && stopMirror!=null)stopMirror.Enabled=false;
         if(icon!=null)icon.Text="Discord Voice · "+state;
         UpdateHome();
     }
@@ -336,6 +340,12 @@ sealed class VoiceTray : Form {
             var data=json.Deserialize<Dictionary<string,string>>(line);
             string type=data["type"];
             if(type=="status")Status(data["state"],data["message"]);
+            if(type=="mirror" && stopMirror!=null){
+                var value=data["state"];
+                stopMirror.Enabled=value!="off";
+                icon.Text="Discord Voice · "+(value=="off"?phase:
+                    value=="choosing"?"Choosing stream area":value=="paused"?"Preview paused":"Stream preview active");
+            }
             if(type=="pair")PairPage(data["id"],data["code"]);
             if(type=="pairEnded") {
                 string outcome;

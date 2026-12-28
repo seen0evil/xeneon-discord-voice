@@ -69,7 +69,99 @@ window.callLink = (() => {
     }
     check();
   }
+  // Capture is independent of the ordinary voice-state poll. A single owner ID
+  // binds the picker, frames and stop call, including any late unload cleanup.
+  let mirror=null;
+  const updateHint='Update the Discord Voice companion on this PC to watch in Streams.';
+  function stopMirror(message='',sendStop=true) {
+    const session=mirror;
+    if(!session) return;
+    mirror=null;
+    clearTimeout(session.timer);
+    session.controller.abort();
+    if(sendStop && session.started) {
+      fetch(endpoint+'watch/stop',{method:'POST',headers:session.headers,keepalive:true,
+        credentials:'omit',redirect:'error',cache:'no-store',referrerPolicy:'no-referrer'})
+        .catch(()=>{});
+    }
+    session.ended(message);
+  }
+  function mirrorFetch(session,path,timeout) {
+    return fetch(endpoint+path,{
+      method:path==='frame'?'GET':'POST',headers:session.headers,credentials:'omit',
+      redirect:'error',cache:'no-store',referrerPolicy:'no-referrer',
+      signal:AbortSignal.any([session.controller.signal,AbortSignal.timeout(timeout)])
+    });
+  }
+  async function mirrorError(session,response) {
+    const json=await response.json().catch(()=>null);
+    if(mirror!==session) return;
+    const message=typeof json?.error==='string'?json.error.trim().slice(0,160):'';
+    stopMirror(message || (response.status===404?updateHint:'The local stream ended. Choose a window to try again.'),
+      response.status!==410 && response.status!==409);
+  }
+  async function nextFrame(session) {
+    if(mirror!==session) return;
+    const start=performance.now();
+    try {
+      const response=await mirrorFetch(session,'frame',4000);
+      if(mirror!==session) return;
+      if(response.status===204) {
+        const state=response.headers.get('X-Mirror-State');
+        if(state==='choosing' || state==='paused') {
+          session.lastFrame=0;
+          session.status(state);
+        } else if(!session.lastFrame || start-session.lastFrame>3000) session.status('waiting');
+      } else if(response.status===200 && /^image\/jpeg(?:;|$)/i.test(response.headers.get('Content-Type')||'')) {
+        // Pass in-memory bytes straight to the decoder. No blob URLs or data URLs.
+        const jpeg=await response.blob();
+        if(mirror!==session) return;
+        if(!jpeg.size || jpeg.size>8*1024*1024) throw new Error('Invalid frame size');
+        const bitmap=await createImageBitmap(jpeg);
+        try {
+          if(mirror!==session) return;
+          session.frame(bitmap);
+          session.lastFrame=performance.now();
+        } finally { bitmap.close(); }
+      } else {
+        await mirrorError(session,response);
+        return;
+      }
+      // Only schedule a new request once the preceding image is decoded and painted.
+      if(mirror===session) session.timer=setTimeout(()=>nextFrame(session),Math.max(0,100-(performance.now()-start)));
+    } catch {
+      if(mirror===session) stopMirror('Video interrupted. Check Discord Voice on your PC and try again.');
+    }
+  }
+  async function watch({status,frame,ended}) {
+    if(mirror) return;
+    if(!key || !current?.channel || current.mirror!==true) return ended(updateHint);
+    if(typeof createImageBitmap!=='function') return ended('Update iCUE to enable video playback.');
+    const session=mirror={controller:new AbortController(),channel:current.channel.id,status,frame,ended};
+    try {
+      const id=Array.from(crypto.getRandomValues(new Uint8Array(16)),n=>n.toString(16).padStart(2,'0')).join('');
+      session.headers={'X-Voice-Key':key,'X-Mirror-Id':id};
+      // Pre-0.3 companions used /watch for a different action. Never send a
+      // start request based only on a cached flag or an audio-command response.
+      const fresh=await hit('state');
+      if(mirror!==session) return;
+      if(!fresh.connected || fresh.channel?.id!==session.channel) return stopMirror('The active call changed.');
+      if(fresh.mirror!==true) return stopMirror(updateHint);
+      session.started=true;
+      const response=await mirrorFetch(session,'watch',6500);
+      if(mirror!==session) return;
+      if(response.status!==200) return await mirrorError(session,response);
+      const data=await response.json();
+      if(mirror!==session) return;
+      if(data?.status!=='choosing') return stopMirror(updateHint);
+      status('choosing');
+      nextFrame(session);
+    } catch {
+      if(mirror===session) stopMirror('Couldn’t open the window picker. Check Discord Voice on this PC.');
+    }
+  }
   function stop() {
+    stopMirror();
     cancelPair();
     ++generation;
     key=''; clearTimeout(timer); busy=false; current=null; latest=''; emit=null;
@@ -89,6 +181,7 @@ window.callLink = (() => {
     }};
   }
   function publish(data) {
+    if(mirror && (data.channel?.id!==mirror.channel || data.mirror!==true)) stopMirror();
     const json=JSON.stringify(data);
     if(latest!==json) {latest=json;current=data;onChange(data);}
   }
@@ -98,7 +191,9 @@ window.callLink = (() => {
       referrerPolicy:'no-referrer',signal:AbortSignal.timeout(path==='state'?3000:8500)});
     if(res.status===401 || res.status===403) return {connected:false,message:'Pairing key rejected. Open Settings to pair again or check your iCUE key.'};
     if(!res.ok) throw new Error('Companion unavailable');
-    return clean(await res.json());
+    const json=await res.json(), data=clean(json);
+    if(data.connected) data.mirror=path==='state'?json.mirror===true:current?.mirror===true;
+    return data;
   }
   async function poll() {
     const id=generation, ticket=emit={};
@@ -118,7 +213,7 @@ window.callLink = (() => {
     key=value;poll();
   }
   async function send(action) {
-    if(!['mute','deafen','share','watch','call'].includes(action) || !key || busy || !current?.channel) return false;
+    if(!['mute','deafen','share','call'].includes(action) || !key || busy || !current?.channel) return false;
     const id=generation;
     clearTimeout(timer);emit=null;busy=true;
     try {
@@ -128,5 +223,5 @@ window.callLink = (() => {
     } catch {return false;}
     finally {if(id===generation) {busy=false;timer=setTimeout(poll,200);}}
   }
-  return Object.freeze({start,stop,send,valid,pair,cancelPair});
+  return Object.freeze({start,stop,send,valid,pair,cancelPair,watch,stopMirror});
 })();

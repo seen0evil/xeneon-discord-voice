@@ -280,6 +280,8 @@
     list.scrollTop=scroll;
   }
   function drawStreams() {
+    // Keep the active canvas and its backing store intact across voice events.
+    if(watching()) return;
     const list=$('streamList'), oldScroll=list.scrollTop;
     const streams=(room()?.users||[]).filter(u=>u.self&&demo()?sim.share:u.stream);
     $('streamHead').textContent=streams.length?'Streams · '+streams.length:'Streams';
@@ -298,18 +300,107 @@
         const name=make('span','streamLabel');
         name.append(avatar,make('span','truncate',user.self?'Your screen':user.name));
         tile.append(badge,play,name);
-        tile.title=user.self?'Your stream':demo()?'Preview stream':'Open Discord to watch';
-        tile.onclick=()=>user.self?(demo()?toggleDemo(2):localAction('call')):(demo()?toggleDemo(3):localAction('call'));
+        tile.title=demo()?(user.self?'Your stream':'Preview stream'):'Watch in Streams';
+        tile.onclick=()=>demo()?toggleDemo(user.self?2:3):showWatch();
         list.append(tile);
       }
       if(!streams.length) {
         const none=make('button','streamCard emptyStream');
-        none.innerHTML=icon('monitor-play')+'<span>Check streams in Discord</span>';
-        none.onclick=()=>localAction('call');list.append(none);
+        none.innerHTML=icon('monitor-play')+'<span>Watch a Discord stream</span>';
+        none.onclick=showWatch;list.append(none);
       }
     }
     list.scrollTop=oldScroll;
   }
+  const player=$('mirrorPlayer'), canvas=$('mirrorCanvas');
+  const watching=()=>!player.hidden;
+  function expandMirror(expanded) {
+    player.classList.toggle('expanded',expanded);
+    for(const el of document.querySelectorAll('.banner,.members,#controls')) el.inert=expanded;
+    const label=expanded?'Return to call':'Expand stream';
+    for(const el of [$('mirrorViewport'),$('mirrorExpand')]) {
+      el.setAttribute('aria-label',label);
+      el.setAttribute('aria-pressed',String(expanded));
+    }
+    $('mirrorExpand').title=label;
+    $('mirrorExpand').innerHTML=icon(expanded?'arrow-left':'maximize-2');
+  }
+  function mirrorStatus(state) {
+    if(player.dataset.state===state) return;
+    player.dataset.state=state;
+    const live=state==='live', paused=state==='paused';
+    $('mirrorMessage').hidden=live;
+    $('mirrorFlag').textContent=live?'Live':paused?'Paused':'Streams';
+    $('streamHead').textContent='Streams';
+    if(live) return;
+    // Clear the old window's pixels immediately on pause or a source change.
+    canvas.width=canvas.height=1;
+    $('mirrorGlyph').innerHTML=icon(paused?'pause':state==='choosing'?'monitor':'waves');
+    $('mirrorTitle').textContent=paused?'Stream paused':state==='choosing'?'Choose a window':'Waiting for video';
+    $('mirrorStatus').textContent=paused?'Restore your Discord window.':state==='choosing'?
+      'Select Discord on your main screen.':'Keep Discord open on this PC.';
+  }
+  function finishMirror(message) {
+    expandMirror(false);
+    player.hidden=true;
+    delete player.dataset.state;
+    canvas.width=canvas.height=1;
+    $('streamList').hidden=false;
+    if(mode==='call' && room()) {
+      drawStreams();
+      drawControls();
+    }
+    if(message) notify(message);
+  }
+  function beginMirror() {
+    if(mode!=='call' || !call?.channel || call.mirror!==true || watching()) return;
+    close();
+    const context=canvas.getContext('2d',{alpha:false});
+    if(!context) return notify('Canvas playback is unavailable. Update iCUE and try again.');
+    $('streamList').hidden=true;
+    player.hidden=false;
+    expandMirror(false);
+    mirrorStatus('choosing');
+    drawControls();
+    link.watch({
+      status:mirrorStatus,
+      frame(bitmap) {
+        if(bitmap.width!==canvas.width || bitmap.height!==canvas.height) {
+          canvas.width=bitmap.width;canvas.height=bitmap.height;
+        }
+        context.drawImage(bitmap,0,0);
+        mirrorStatus('live');
+      },
+      ended:finishMirror
+    });
+  }
+  function showWatch() {
+    if(mode!=='call' || !call?.channel) return;
+    if(watching()) return link.stopMirror();
+    if(call.mirror!==true) {
+      const body=dialog('Update companion','watch');
+      body.innerHTML='<p>Open Discord Voice 0.3.0 or later on this PC to watch video inside the widget. Your call controls still work.</p>'+
+        '<div class="row"><button class="secondary" id="dismissWatch">Close</button></div>';
+      $('dismissWatch').onclick=close;
+      return;
+    }
+    const body=dialog('Watch in Streams','watch');
+    body.innerHTML='<div class="watchIntro"><span>'+icon('monitor-play')+'</span><div><b>Play the stream in Discord first.</b>'+
+      '<p>Use your main Discord window. No pop-out needed.</p></div></div>'+
+      '<p>On your main screen, choose the Discord window. Drag to crop the video or show the whole window here. Audio stays in Discord.</p>'+
+      '<div class="row watchActions"><button class="secondary" id="callOpen">Open Discord</button>'+
+      '<button class="primary" id="chooseSource">Choose window</button></div>';
+    $('callOpen').onclick=()=>localAction('call');
+    $('chooseSource').onclick=beginMirror;
+  }
+  $('mirrorViewport').onclick=$('mirrorExpand').onclick=()=>expandMirror(!player.classList.contains('expanded'));
+  $('mirrorStop').onclick=()=>link.stopMirror();
+  document.addEventListener('keydown',e=>{
+    if(e.key==='Escape' && player.classList.contains('expanded')) {
+      e.preventDefault();
+      expandMirror(false);
+    }
+  });
   // The provider supplies rendered key images, not private member records.
   // These slots only display the assigned images. They never send key events.
   function drawTiles() {
@@ -375,8 +466,8 @@
   function drawControls() {
     const target=$('controls'), state=deck.getState();
     const personal=mode==='call';
-    const active=personal?[call?.mute||call?.deaf,call?.deaf,false,false]:[sim.muted||sim.deaf,sim.deaf,sim.share,sim.watch];
-    const names=['Unmute','Undeafen','Stop sharing','Close preview'];
+    const active=personal?[call?.mute||call?.deaf,call?.deaf,false,watching()]:[sim.muted||sim.deaf,sim.deaf,sim.share,sim.watch];
+    const names=['Unmute','Undeafen','Stop sharing',personal?'Stop watching':'Close preview'];
     const onIcons=['mic-off','headphone-off','screen-share-off','x'];
     const hasStream=demo() && room()?.users.some(u=>u.stream);
     if(!target.children.length) {
@@ -387,14 +478,15 @@
       });
     }
     [...target.children].forEach((btn,i)=>{
-      const on=!!((demo() || personal) && active[i]), hasIcon=!demo() && !personal && state.ready && state.icons[i];
-      const needsSetup=!personal && !demo() && !state.ready;
+      const follow=!demo() && !personal && i===3;
+      const on=!!((demo() || personal) && active[i]), hasIcon=!demo() && !personal && !follow && state.ready && state.icons[i];
+      const needsSetup=!personal && !demo() && !follow && !state.ready;
       btn.disabled=personal && !call?.channel;
       btn.className='action'+(on?' on':'')+(i===3 && (hasStream||!demo())?' watch':'')+(needsSetup?' unsynced':'');
       if(demo() || (personal && i<2)) btn.setAttribute('aria-pressed',String(on)); else btn.removeAttribute('aria-pressed');
-      const label=!demo() && !personal && i===3?'Move stream':on?names[i]:controls[i];
-      btn.title=demo()?label+' · Demo':personal?label:state.ready?'Send key '+(i+1):state.status;
-      const glyph=make('span','glyph'); glyph.innerHTML=icon(on?onIcons[i]:buttons[i]);
+      const label=follow?'Follow my call':on?names[i]:controls[i];
+      btn.title=demo()?label+' · Demo':personal || follow?label:state.ready?'Send key '+(i+1):state.status;
+      const glyph=make('span','glyph'); glyph.innerHTML=icon(follow?'radio':on?onIcons[i]:buttons[i]);
       if(hasIcon) {
         const img=new Image(); img.alt=''; img.className='keyImage';
         img.onload=()=>glyph.replaceChildren(img); img.src=state.icons[i];
@@ -424,19 +516,20 @@
     const previous=localKey;
     const result=await link.send(action);
     if(previous!==localKey || mode!=='call') return;
-    if(!result) notify(({share:'In Discord, choose Share Your Screen to pick a source.',watch:'Open StreamWindow.exe or drag the pop-out to the EDGE.',call:'Open Discord Desktop and choose your active call.'})[action]||'Couldn’t change audio. Check Discord Desktop.');
+    if(!result) {
+      const message=({share:'In Discord, choose Share Your Screen to pick a source.',call:'Open Discord Desktop and choose your active call.'})[action]||'Couldn’t change audio. Check Discord Desktop.';
+      if(action==='call' && $('sheet').open && modalKind==='watch') close();
+      notify(message);
+    }
   }
   function activate(i) {
     if(demo()) {toggleDemo(i);return;}
     if(mode==='call') {
       if(!call?.channel) return;
       if(i<3) {localAction(['mute','deafen','share'][i]);return;}
-      const body=dialog('Watch on the EDGE','watch');
-      body.innerHTML='<p>In your Discord call, choose a live stream, select Watch Stream, then Pop Out. Move the pop-out to the right half of the EDGE and turn on Stay On Top.</p><div class="row"><button class="secondary" id="callOpen">Open Discord</button><button class="primary" id="moveWindow">Move pop-out</button></div>';
-      $('callOpen').onclick=()=>{localAction('call');};
-      $('moveWindow').onclick=()=>{close();localAction('watch');};
-      return;
+      return showWatch();
     }
+    if(i===3) return showSettings();
     if(!deck.getState().ready) {showKeys();return;}
     if(i===2) {
       const body=dialog('Screen sharing','share');
@@ -578,8 +671,8 @@
     const body=dialog('Voice & stream keys','keys');
     const expanded=deck.getState().tiles;
     body.innerHTML='<p id="deckStatus"></p><p>In iCUE, select a dedicated 4 × '+(expanded?'3':'1')+' virtual device. In Stream Deck, assign the first row from left to right.</p>'+
-      '<ol><li>Discord · Mute</li><li>Discord · Deafen</li><li>Discord · Stream Toggle</li><li>System · Open → StreamWindow.exe</li></ol>'+
-      '<p>For key 4, choose Watch Stream and Pop Out in Discord first. Then select the window to move to the EDGE.</p>'+
+      '<ol><li>Discord · Mute</li><li>Discord · Deafen</li><li>Discord · Stream Toggle</li><li>Leave empty</li></ol>'+
+      '<p>The fourth button opens Follow my call. Pair the Windows companion to watch a stream inside the widget.</p>'+
       (expanded?'<p>Use Voice Deck for the remaining keys. Assign Current Voice Channel, Speaker Spotlight and six Dynamic Member Slots. These tiles are read-only.</p>':'')+
       '<div class="row"><button class="secondary" id="backKeys">Back</button><button class="secondary" id="reconnect">Reconnect</button><button class="primary" id="pluginLink">Get plugin</button></div>';
     $('deckStatus').textContent=deck.getState().status;
@@ -643,6 +736,16 @@
   if(typeof icueEvents!=='undefined' && icueEvents) Object.assign(icueEvents,events);
   else {try { icueEvents=events; } catch { window.icueEvents=events; }}
   window.addEventListener('pagehide',()=>{stopNetwork();link.stop();});
+  // Some embedded hosts report hidden for their entire lifetime. Only stop
+  // a running mirror when a previously visible view actually becomes hidden.
+  let wasVisible=document.visibilityState==='visible';
+  document.addEventListener('visibilitychange',()=>{
+    const visible=document.visibilityState==='visible';
+    if(wasVisible && document.visibilityState==='hidden') link.stopMirror();
+    wasVisible=visible;
+  });
+  document.addEventListener('freeze',()=>link.stopMirror());
+  window.addEventListener('beforeunload',()=>link.stopMirror());
   window.addEventListener('pageshow',event=>{if(event.persisted && source){earliest=0;refresh();}else if(event.persisted && localKey) changeMode('call',localKey);});
   if(typeof iCUE_initialized==='undefined' || iCUE_initialized) sync();
   else render();

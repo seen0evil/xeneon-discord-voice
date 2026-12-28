@@ -44,6 +44,21 @@
       <section id="streams" hidden>
         <div class="sectionHead"><h2 id="streamHead">Streams</h2></div>
         <div class="list" id="streamList"></div>
+        <div id="mirrorPlayer" hidden>
+          <button id="mirrorViewport" aria-label="Expand stream" aria-pressed="false">
+            <canvas id="mirrorCanvas" width="1" height="1" aria-label="Selected Discord window"></canvas>
+            <span id="mirrorMessage" role="status">
+              <span id="mirrorGlyph" data-icon="monitor"></span>
+              <strong id="mirrorTitle"></strong>
+              <span id="mirrorStatus"></span>
+            </span>
+          </button>
+          <div id="mirrorTools">
+            <span id="mirrorFlag">Streams</span>
+            <button id="mirrorExpand" data-icon="maximize-2" aria-label="Expand stream" aria-pressed="false"></button>
+            <button id="mirrorStop" aria-label="Stop watching"><span data-icon="x"></span>Stop</button>
+          </div>
+        </div>
       </section>
       <section id="tiles" aria-label="Current voice call from Stream Deck" hidden></section>
       <section class="message" id="empty" hidden>

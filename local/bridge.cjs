@@ -5,6 +5,7 @@ const crypto = require('node:crypto');
 const http = require('node:http');
 const path = require('node:path');
 const { spawn } = require('node:child_process');
+const { createMirror } = require('./mirror.cjs');
 
 const HOST = '127.0.0.1';
 const PORT = 48632;
@@ -14,8 +15,7 @@ const KEY = /^[0-9a-f]{20}$/;
 const REQUEST = /^[0-9a-f]{32}$/;
 const helpers = new Map([
   ['/share', [path.join(__dirname, 'CallWindow.exe'), ['--share']]],
-  ['/call', [path.join(__dirname, 'CallWindow.exe'), ['--call']]],
-  ['/watch', [path.join(__dirname, '..', 'StreamWindow', 'StreamWindow.exe'), []]]
+  ['/call', [path.join(__dirname, 'CallWindow.exe'), ['--call']]]
 ]);
 const offline = message => ({ connected: false, message });
 const failure = 'Check Discord desktop and choose Retry in the tray.';
@@ -93,19 +93,15 @@ function launch(filename, args) {
     const child = spawn(filename, args, { shell: false, stdio: 'ignore', cwd: path.dirname(filename) });
     let timer;
     child.once('error', e => { clearTimeout(timer); reject(e); });
-    if (!args.length) {
-      child.once('spawn', () => { child.unref(); resolve(0); });
-    } else {
-      timer = setTimeout(() => { child.unref(); resolve(1); }, 5000);
-      child.once('exit', code => { clearTimeout(timer); resolve(code ?? 1); });
-    }
+    timer = setTimeout(() => { child.unref(); resolve(1); }, 5000);
+    child.once('exit', code => { clearTimeout(timer); resolve(code ?? 1); });
   });
 }
 
 // Return only the fields the voice panel needs. Nothing else from RPC is exposed.
 function snapshot({ channel, mute, deaf }) {
   return {
-    connected: true, mute: Boolean(mute), deaf: Boolean(deaf),
+    connected: true, mirror: true, mute: Boolean(mute), deaf: Boolean(deaf),
     channel: !channel ? null : {
       id: String(channel.id), name: String(channel.name), guildId: channel.guildId ? String(channel.guildId) : null,
       users: channel.users.map(u => ({
@@ -116,11 +112,12 @@ function snapshot({ channel, mute, deaf }) {
   };
 }
 
-function createBridge({ key, clientId, connect, runHelper = launch, log = () => {}, emit = () => {}, time = clock, silent = false }) {
+function createBridge({ key, clientId, connect, runHelper = launch, openMirror, log = () => {}, emit = () => {}, time = clock, silent = false }) {
   if (typeof key !== 'string' || typeof clientId !== 'string' || !KEY.test(key) || !ID.test(clientId)) {
     throw new Error('Invalid local settings');
   }
   const pair = pairing(key, emit, time);
+  const mirror = createMirror({time, emit, openMirror});
   const expected = Buffer.from(key, 'ascii');
   let state = offline('Open Discord and approve the voice connection.');
   let session, pending, closed = false, connecting = false, generation = 0, retryTimer;
@@ -141,6 +138,7 @@ function createBridge({ key, clientId, connect, runHelper = launch, log = () => 
       connecting = false;
       const wasOnline = !!session;
       session = null;
+      mirror.sync(null);
       const message = error?.safe === true && typeof error.message === 'string' ? error.message : failure;
       state = offline(message);
       if (error?.retryable === true) {
@@ -152,7 +150,10 @@ function createBridge({ key, clientId, connect, runHelper = launch, log = () => 
       const open = await connect({
         clientId, redirectUri: REDIRECT, silent: quiet === true, onError,
         onUpdate(data) {
-          if (!closed && generation === attempt) state = snapshot(data);
+          if (!closed && generation === attempt) {
+            state = snapshot(data);
+            mirror.sync(state.channel?.id);
+          }
         }
       });
       if (closed || attempt !== generation) return open.close();
@@ -176,9 +177,10 @@ function createBridge({ key, clientId, connect, runHelper = launch, log = () => 
     // Pairing requires explicit approval in the tray. All other routes
     // require the secret key, including read-only requests. No cookies.
     res.setHeader('Access-Control-Allow-Origin', '*');
+    res.setHeader('Access-Control-Expose-Headers', 'X-Mirror-State');
     if (req.method === 'OPTIONS') {
       res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
-      res.setHeader('Access-Control-Allow-Headers', 'X-Voice-Key, X-Voice-Request, Content-Type');
+      res.setHeader('Access-Control-Allow-Headers', 'X-Voice-Key, X-Voice-Request, X-Mirror-Id, Content-Type');
       res.setHeader('Access-Control-Allow-Private-Network', 'true');
       res.setHeader('Access-Control-Max-Age', '600');
       return reply(204);
@@ -189,6 +191,10 @@ function createBridge({ key, clientId, connect, runHelper = launch, log = () => 
       return reply(401, offline('Check your pairing key.'));
     }
     const route = req.url;
+    if (route === '/watch' || route === '/watch/stop' || route === '/frame') {
+      if (!localOrigin(req.headers.origin)) return reply(403,{error:'Request denied.'});
+      return mirror.request(req, res, reply, session && state.channel?.id);
+    }
     if (route === '/state' && req.method === 'GET') return reply(200, state);
     const helper = helpers.get(route);
     if (!helper && !['/mute', '/deafen', '/state'].includes(route)) return reply(404, offline('Unknown action.'));
@@ -214,6 +220,7 @@ function createBridge({ key, clientId, connect, runHelper = launch, log = () => 
     if (closed) return;
     closed = true;
     time.cancel(retryTimer);
+    mirror.stop();
     pair.close();
     server.close();
     server.closeAllConnections();
@@ -221,7 +228,7 @@ function createBridge({ key, clientId, connect, runHelper = launch, log = () => 
     session = null;
     state = offline('Bridge stopped.');
   }
-  return { server, start, close, retry: () => start(false), decide: pair.decide };
+  return { server, start, close, retry: () => start(false), decide: pair.decide, stopMirror: mirror.stop };
 }
 
 // UTF-8 JSON lines over inherited pipes. No credentials in arguments, logs,
@@ -259,6 +266,7 @@ function runTray({ input, output, finish, connect, port = PORT, busyDelay = 5000
       bridge.server.once('listening', () => {if(!done) void bridge.start();});
       bridge.server.listen(port, HOST);
     } else if (msg.cmd === 'stop') stop();
+    else if (msg.cmd === 'stopMirror') bridge.stopMirror();
     else if (msg.cmd === 'retry' && bridge.server.listening) void bridge.retry();
     else if (msg.cmd === 'approve' || msg.cmd === 'deny') bridge.decide(msg.id, msg.cmd === 'approve');
   }
