@@ -1,0 +1,10 @@
+{
+  "dependencies": {
+    "@fontsource-variable/inter": "^6.0.1",
+    "@fontsource-variable/plus-jakarta-sans": "^6.0.1",
+    "icuewidget-cli": "^0.5.2",
+    "lucide-static": "^1.96.0",
+    "playwright-core": "^1.66.1",
+    "simple-icons": "^16.42.0"
+  }
+}

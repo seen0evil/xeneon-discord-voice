@@ -1,0 +1,571 @@
+(() => {
+  'use strict';
+  const $ = id => document.getElementById(id);
+  const deck = window.voiceDeck;
+  const link=window.callLink;
+  let call=null, localKey='', nativeKey='', focusDemo=true;
+  const focused=()=>mode==='call' || (demo() && focusDemo);
+  const icon = name => '<svg viewBox="0 0 24 24" aria-hidden="true" ' +
+    (name==='discord' ? 'fill="currentColor"' : 'fill="none" stroke="currentColor" stroke-width="1.9" stroke-linejoin="round" stroke-linecap="round"') +
+    '>'+window.voiceSymbols[name]+'</svg>';
+  document.querySelectorAll('[data-icon]').forEach(el=>{ el.innerHTML=icon(el.dataset.icon); });
+  const make = (tag, cls, text) => {
+    const node=document.createElement(tag);
+    if (cls) node.className=cls;
+    if (text!==undefined) node.textContent=text;
+    return node;
+  };
+  const key = ()=>'local.lawrence.discordvoice.v1.'+(typeof uniqueId==='string' && uniqueId ? uniqueId : 'preview');
+  function read() {
+    try { return JSON.parse(localStorage.getItem(key())) || {}; } catch { return {}; }
+  }
+  function save(props) {
+    try { localStorage.setItem(key(),JSON.stringify({...read(),...props})); }
+    catch { notify('Storage unavailable. Changes last until the widget closes.'); }
+  }
+  const validId = id => typeof id==='string' && /^[1-9]\d{15,19}$/.test(id);
+  function parseSource(value) {
+    const str=String(value||'').trim();
+    if(validId(str)) return {guild:str};
+    const match=str.match(/^https:\/\/(?:(?:ptb|canary)\.)?discord(?:app)?\.com\/channels\/(\d+)\/(\d+)(?:\/\d+)?\/?(?:[?#].*)?$/i);
+    if(match && validId(match[1]) && validId(match[2])) return {guild:match[1],room:match[2]};
+    return null;
+  }
+  const demoMe = {name:'Lawrence',portrait:1,self:true};
+  const sample = {
+    name:'Night Shift',online:18,
+    rooms:[
+      {id:'lounge', name:'Lounge', users:[
+        {name:'Mochi',portrait:0,speaking:true},
+        {name:'Nova',portrait:3,stream:true},
+        {name:'Sprout',portrait:2,mute:true},demoMe
+      ]},
+      {id:'gaming',name:'Co-op',users:[{name:'Orbit',portrait:4,speaking:true},{name:'Lumi',portrait:5}]},
+      {id:'quiet',name:'AFK',users:[]}
+    ]
+  };
+  const sim={muted:false,deaf:false,share:false,watch:false};
+  let source=null, server=sample, selected='lounge', mode='demo', nativeValue='', lastNative=null;
+  let refreshTimer, request, epoch=0, earliest=0, toastTimer, status='', lastUpdate=0, initialRoom=null;
+  let lastDevice='', initialized=false, modalKind='', lastTiles=false, tileFrame=0;
+  const room=()=>server?.rooms.find(c=>c.id===selected);
+  const demo=()=>mode==='demo';
+  const controls=['Mute','Deafen','Share screen','Watch stream'];
+  const buttons=['mic','headphones','screen-share','monitor-play'];
+  function notify(msg) {
+    $('notice').textContent=msg;
+    $('notice').hidden=false;
+    clearTimeout(toastTimer);
+    toastTimer=setTimeout(()=>$('notice').hidden=true,2600);
+  }
+  function openExternal(url) {
+    if(window.plugins?.Linkprovider && typeof pluginLinkprovider_initialized!=='undefined' && pluginLinkprovider_initialized)
+      window.plugins.Linkprovider.open(url);
+    else if(typeof iCUE!=='undefined') notify('The iCUE link provider is unavailable.');
+    else window.open(url,'_blank','noopener,noreferrer');
+  }
+  function readServer(json) {
+    if(!json || json.id!==source.guild || !Array.isArray(json.channels) || !Array.isArray(json.members)) throw new Error('Bad widget data');
+    const rooms=json.channels.filter(c=>validId(c?.id)).sort((a,b)=>a.position-b.position)
+      .map(c=>({id:c.id,name:String(c.name||'Voice channel'),users:[]}));
+    const byId=new Map(rooms.map(c=>[c.id,c]));
+    for(const m of json.members.slice(0,100)) {
+      const group=byId.get(m?.channel_id);
+      if(!group) continue;
+      const avatar=typeof m.avatar_url==='string' && /^https:\/\/cdn\.discordapp\.com\/(?:widget-avatars|embed\/avatars|avatars)\//.test(m.avatar_url) ? m.avatar_url : null;
+      group.users.push({name:String(m.username||'Member'),avatar,mute:!!(m.mute||m.self_mute),deaf:!!(m.deaf||m.self_deaf),stream:m.self_stream===true});
+    }
+    return {name:String(json.name||'Discord'),online:Number.isFinite(json.presence_count)?json.presence_count:null,rooms};
+  }
+  function stopNetwork() {
+    epoch++;
+    clearTimeout(refreshTimer);
+    request?.abort();
+    request=null;
+  }
+  async function refresh() {
+    if(!source || request || demo()) return;
+    if(Date.now()<earliest) {notify('Please wait '+Math.ceil((earliest-Date.now())/1000)+'s before refreshing.');return;}
+    clearTimeout(refreshTimer);
+    const token=epoch, controller=request=new AbortController();
+    const timeout=setTimeout(()=>controller.abort(),10000);
+    let again=30000;
+    earliest=Date.now()+5000;
+    $('refresh').classList.add('busy');
+    try {
+      const res=await fetch('https://discord.com/api/guilds/'+source.guild+'/widget.json',
+        {signal:controller.signal,credentials:'omit',referrerPolicy:'no-referrer',cache:'no-store',redirect:'error'});
+      const json=await res.json().catch(()=>({}));
+      if(token!==epoch) return;
+      if(!res.ok) {
+        if(res.status===429) {
+          const retry=Number(json.retry_after)||Number(res.headers.get('Retry-After'))||60;
+          again=Math.max(30000,Math.ceil(retry*1000));
+          earliest=Date.now()+again;
+          status='Discord asked us to wait. Retrying in '+Math.ceil(again/1000)+'s.';
+        } else if(res.status===403 || res.status===404 || json.code===50004) {
+          again=0;
+          server=null;
+          status=json.code===50004 ? 'This server’s public widget is disabled. Choose another server or use the controls on their own.' :
+            'Check the server ID and whether its public widget is available.';
+        } else {status='Discord is unavailable. Retrying in 30 seconds.';}
+      } else {
+        server=readServer(json);
+        lastUpdate=Date.now();
+        status='';
+        if(!room()) selected=server.rooms.find(c=>c.id===initialRoom)?.id ||
+          server.rooms.find(c=>c.users.length)?.id || server.rooms[0]?.id || '';
+        initialRoom=null;
+      }
+    } catch {
+      if(token!==epoch) return;
+      status='Can’t reach Discord. Check your connection and iCUE network permissions.';
+    } finally {
+      clearTimeout(timeout);
+      if(token===epoch) {
+        request=null;
+        $('refresh').classList.remove('busy');
+        render();
+        if(again) refreshTimer=setTimeout(refresh,again);
+      }
+    }
+  }
+  function changeMode(next, input) {
+    link.stop();call=null;localKey='';
+    stopNetwork();
+    if($('sheet').open) $('sheet').close();
+    $('notice').hidden=true;
+    earliest=0; status=''; lastUpdate=0;
+    source=next==='live' ? parseSource(input) : null;
+    mode=next;
+    focusDemo=true;
+    server=demo()?sample:null;
+    selected=demo()?'lounge':'';
+    if(demo()) Object.assign(sim,{muted:false,deaf:false,watch:false,share:false});
+    initialRoom=source?.room || (source && read().guild===source.guild ? read().room : null);
+    if(mode==='live' && !source) status='Use a numeric server ID or copy a Discord channel link.';
+    render();
+    if(source) refresh();
+    if(mode==='call') {
+      localKey=input;
+      link.start(input, data=>{
+        const previous=server?.rooms[0]?.id;
+        call=data;
+        const ch=data.channel;
+        if($('sheet').open && ['share','watch'].includes(modalKind) && (!ch || previous!==ch.id)) close();
+        server=ch?{name:ch.name,rooms:[ch]}:null;
+        selected=ch?.id || '';
+        if(!ch || ch.id!==previous) $('roster').scrollTop=0;
+        render();
+      });
+    }
+  }
+  function drawHeader() {
+    $('viewToggle').hidden=!demo();
+    $('viewToggle').textContent=focusDemo?'Channels':'Current call';
+    if(focused()) {
+      const ch=room();
+      $('server').textContent=ch?.name || 'Discord Voice';
+      $('server').title=$('server').textContent;
+      $('mode').className='';
+      $('mode').textContent=demo()?'Demo':ch?'In call':call?.connected?'Ready':call?'Offline':'Pairing';
+      $('online').className=ch?'available':'';
+      $('online').textContent=ch?'Voice connected':call?.connected?'No active voice channel':'Local companion';
+      $('inVoice').replaceChildren();
+      if(ch) {
+        $('inVoice').innerHTML=icon('users');
+        $('inVoice').append(ch.users.length+' in voice');
+      }
+      return;
+    }
+    const n=server?.rooms.reduce((sum,r)=>sum+r.users.length,0) || 0;
+    const stale=!!server && !!status;
+    $('server').textContent=server?.name || (mode==='tiles'?'Current call':mode==='controls'?'Voice controls':'Discord Voice');
+    $('server').title=$('server').textContent;
+    $('mode').textContent=demo()?'Demo':stale?'Stale':mode==='tiles'?'Call':mode==='controls'?'Keys':server?'Public':status?'Offline':'Syncing';
+    $('mode').classList.toggle('warn',stale);
+    $('online').className=''; $('inVoice').replaceChildren();
+    if(server && !stale) {
+      $('online').className='available';
+      $('online').textContent=server.online===null?'Public server':server.online.toLocaleString()+' online';
+      $('inVoice').innerHTML=icon('audio-lines');
+      $('inVoice').append((demo()?n+' in voice':n+' shown in voice'));
+    } else if(stale) {
+      $('online').textContent='Last update '+new Date(lastUpdate).toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'});
+      $('online').className='stale';
+    } else {
+      $('online').textContent=(mode==='controls' || mode==='tiles')?deck.getState().status:status?'Roster unavailable':'Looking up server…';
+    }
+  }
+  function drawChannels() {
+    const list=$('channels'), scroll=list.scrollTop;
+    list.replaceChildren();
+    for(const channel of server.rooms) {
+      const btn=make('button','channel');
+      const active=selected===channel.id;
+      btn.setAttribute('aria-pressed',String(active));
+      btn.title=channel.name;
+      btn.innerHTML=icon(channel.id==='quiet'?'moon':'volume-2');
+      btn.append(make('span','truncate',channel.name),make('span','count',channel.users.length));
+      btn.onclick=()=>{
+        const changed=selected!==channel.id;
+        selected=channel.id;
+        if(!demo()) save({guild:source.guild,room:selected});
+        if(changed){ $('roster').scrollTop=0; sim.watch=false; }
+        for(const el of list.children) el.setAttribute('aria-pressed',String(el===btn));
+        drawRoster();drawControls();
+      };
+      list.append(btn);
+    }
+    list.scrollTop=scroll;
+    $('refresh').hidden=demo();
+  }
+  function person(user) {
+    const item=make('div','person');
+    const pic=make('div','avatar');
+    if(user.portrait!=null) pic.innerHTML=window.pixelPortrait(user.portrait);
+    else {
+      pic.textContent=Array.from(user.name)[0]?.toUpperCase() || '?';
+      pic.style.background='hsl('+(user.name.codePointAt(0)*47%360)+' 39% 38%)';
+      if(user.avatar) {
+        const img=new Image();img.alt='';img.referrerPolicy='no-referrer';
+        img.onerror=()=>img.remove();img.src=user.avatar;pic.append(img);
+      }
+    }
+    const label=make('span','truncate',user.name);
+    label.title=user.name;
+    item.append(pic,label);
+    if(user.self) item.append(make('span','you','You'));
+    const side=make('div','activity');
+    const muted=user.self?(demo()?sim.muted||sim.deaf:call?.mute||user.mute):user.mute;
+    const deaf=user.self?(demo()?sim.deaf:call?.deaf||user.deaf):user.deaf;
+    if(user.self&&demo()?sim.share:user.stream) {
+      const live=make('span','live','Live');
+      live.title='Streaming';
+      side.append(live);
+    }
+    if(user.speaking && !muted && !deaf) {
+      pic.classList.add('speaking');
+      const eq=make('span','wave');eq.setAttribute('aria-label','Speaking');
+      eq.innerHTML='<i></i><i></i><i></i><i></i><i></i>';side.append(eq);
+    } else if(deaf||muted) {
+      const badge=make('span','muted');
+      badge.innerHTML=icon(deaf?'headphone-off':'mic-off');
+      badge.title=deaf?'Deafened':'Muted';
+      side.append(badge);
+    }
+    item.append(side);
+    return item;
+  }
+  function drawRoster() {
+    const current=room();
+    if(!current) return;
+    const list=$('roster'), scroll=list.scrollTop;
+    $('roomTitle').textContent=focused()?'In this call':current.name+' · '+current.users.length;
+    $('roomTitle').title=current.name;
+    $('jump').hidden=demo() || mode==='call';
+    list.replaceChildren();
+    if(demo() && sim.watch && !focused()) {
+      const player=make('button','watching');
+      player.innerHTML='<span>'+icon('monitor-play')+'Nova · Stream preview</span><span>Demo &nbsp; / &nbsp; Close '+icon('x')+'</span>';
+      player.onclick=()=>toggleDemo(3);
+      list.append(player);
+    } else if(current.users.length) {
+      current.users.forEach(u=>list.append(person(u)));
+    } else {
+      const quiet=make('div','quiet'); quiet.innerHTML=icon('volume-2');
+      quiet.append(make('span','',demo()?'Nobody here yet':'No members listed'));
+      list.append(quiet);
+    }
+    list.scrollTop=scroll;
+  }
+  function drawStreams() {
+    const list=$('streamList'), oldScroll=list.scrollTop;
+    const streams=(room()?.users||[]).filter(u=>u.self&&demo()?sim.share:u.stream);
+    $('streamHead').textContent=streams.length?'Streams · '+streams.length:'Streams';
+    list.replaceChildren();
+    if(demo() && sim.watch) {
+      const poster=make('button','watching');
+      poster.innerHTML='<span>'+icon('monitor-play')+'Nova · Demo</span><span>Close preview '+icon('x')+'</span>';
+      poster.onclick=()=>toggleDemo(3);
+      list.append(poster);
+    } else {
+      for(const user of streams) {
+        const tile=make('button','streamCard'+(demo() && !user.self?' sampleVideo':''));
+        const badge=make('span','live','Live');
+        const avatar=person({...user,speaking:false}).firstElementChild;
+        const play=make('span','play');play.innerHTML=icon(user.self?'screen-share':'play');
+        const name=make('span','streamLabel');
+        name.append(avatar,make('span','truncate',user.self?'Your screen':user.name));
+        tile.append(badge,play,name);
+        tile.title=user.self?'Your stream':demo()?'Preview stream':'Open Discord to watch';
+        tile.onclick=()=>user.self?(demo()?toggleDemo(2):localAction('call')):(demo()?toggleDemo(3):localAction('call'));
+        list.append(tile);
+      }
+      if(!streams.length) {
+        const none=make('button','streamCard emptyStream');
+        none.innerHTML=icon('monitor-play')+'<span>Check streams in Discord</span>';
+        none.onclick=()=>localAction('call');list.append(none);
+      }
+    }
+    list.scrollTop=oldScroll;
+  }
+  // The provider supplies rendered key images, not private member records.
+  // These slots only display the assigned images. They never send key events.
+  function drawTiles() {
+    const state=deck.getState(), area=$('tiles');
+    const show=mode==='tiles' && state.ready && state.tiles;
+    area.hidden=!show;
+    if(!show) {area.replaceChildren();return;}
+    for(let j=0;j<8;j++) {
+      const name=j===0?'Channel':j===1?'Speaker':'Member '+(j-1);
+      let cell=area.children[j];
+      if(!cell) {
+        cell=make('div','tile');
+        cell.append(make('b','','Key '+(j+5)),make('span','',name));
+        area.append(cell);
+      }
+      const src=state.icons[j+4], img=cell.querySelector('img');
+      if(img && img.getAttribute('src')===src) continue;
+      img?.remove();
+      if(src) {
+        const tile=new Image();
+        tile.alt=name;tile.onerror=()=>tile.remove();tile.src=src;
+        cell.append(tile);
+      }
+    }
+  }
+  function render() {
+    drawHeader();
+    drawTiles();
+    const empty=!server?.rooms.length;
+    $('empty').hidden=!empty || !$('tiles').hidden;
+    document.querySelector('.workspace').classList.toggle('current',focused() && !empty);
+    document.querySelector('.rooms').hidden=empty || focused();
+    document.querySelector('.members').hidden=empty;
+    $('streams').hidden=empty || !focused();
+    if(empty) {
+      $('roster').replaceChildren();$('streamList').replaceChildren();$('channels').replaceChildren();
+      if(mode==='call') {
+        $('openSaved').hidden=true;
+        $('emptyTitle').textContent=call?.connected?'Join a voice channel':call?'Waiting for Discord':'Connecting to the companion';
+        $('emptyBody').textContent=call?.connected?'Join a call in Discord Desktop. This panel will follow you automatically.':call?.message ? call.message+' Check your mic in Discord after a disconnect.' : 'Checking the local pairing key…';
+        $('fix').textContent='Settings';
+        drawControls();return;
+      }
+      const keys=mode==='controls', tiles=mode==='tiles';
+      $('openSaved').hidden=!(source?.room && (status || server));
+      if(tiles) {
+        $('emptyTitle').textContent='Set up your call tiles';
+        $('emptyBody').textContent='Select a dedicated virtual device in iCUE. Use the first row for controls and the next two rows for your voice roster.';
+        $('fix').textContent='Key setup';
+        drawControls();
+        return;
+      }
+      $('emptyTitle').textContent=keys?'Add a voice roster':status?'Roster unavailable':server?'No public voice channels':'Connecting to Discord';
+      $('emptyBody').textContent=keys?'Add a server ID to see its public rooms, or keep using the four controls below.':
+        status || (server?'This server lists no voice channels visible to everyone.':'Reading the public server widget…');
+      $('fix').textContent=keys?'Add server':'Settings';
+    } else {
+      if(focused()) drawStreams();else drawChannels();
+      drawRoster();
+    }
+    drawControls();
+  }
+  function drawControls() {
+    const target=$('controls'), state=deck.getState();
+    const personal=mode==='call';
+    const active=personal?[call?.mute||call?.deaf,call?.deaf,false,false]:[sim.muted||sim.deaf,sim.deaf,sim.share,sim.watch];
+    const names=['Unmute','Undeafen','Stop sharing','Close preview'];
+    const onIcons=['mic-off','headphone-off','screen-share-off','x'];
+    const hasStream=demo() && room()?.users.some(u=>u.stream);
+    if(!target.children.length) {
+      controls.forEach((text,i)=>{
+        const key=make('button','action');
+        key.onclick=()=>activate(i);
+        target.append(key);
+      });
+    }
+    [...target.children].forEach((btn,i)=>{
+      const on=!!((demo() || personal) && active[i]), hasIcon=!demo() && !personal && state.ready && state.icons[i];
+      const needsSetup=!personal && !demo() && !state.ready;
+      btn.disabled=personal && !call?.channel;
+      btn.className='action'+(on?' on':'')+(i===3 && (hasStream||!demo())?' watch':'')+(needsSetup?' unsynced':'');
+      if(demo() || (personal && i<2)) btn.setAttribute('aria-pressed',String(on)); else btn.removeAttribute('aria-pressed');
+      const label=!demo() && !personal && i===3?'Move stream':on?names[i]:controls[i];
+      btn.title=demo()?label+' · Demo':personal?label:state.ready?'Send key '+(i+1):state.status;
+      const glyph=make('span','glyph'); glyph.innerHTML=icon(on?onIcons[i]:buttons[i]);
+      if(hasIcon) {
+        const img=new Image(); img.alt=''; img.className='keyImage';
+        img.onload=()=>glyph.replaceChildren(img); img.src=state.icons[i];
+      }
+      btn.replaceChildren(glyph,make('span','keyLabel',label));
+      if(needsSetup) {
+        const badge=make('span','setupDot'); badge.innerHTML=icon('settings');btn.append(badge);
+      }
+    });
+    if($('deckStatus')) $('deckStatus').textContent=state.status;
+  }
+  function toggleDemo(i) {
+    if(i===0) {
+      if(sim.deaf) {sim.deaf=false;sim.muted=false;}
+      else sim.muted=!sim.muted;
+    }
+    if(i===1) sim.deaf=!sim.deaf;
+    if(i===2) { sim.share=!sim.share; notify(sim.share?'Demo sharing · No screen captured':'Demo sharing stopped'); }
+    if(i===3) {
+      if(!sim.watch && !room().users.some(u=>u.stream)) { notify('No stream here. Try Lounge.'); return; }
+      sim.watch=!sim.watch;
+    }
+    if(focused()) drawStreams();
+    drawRoster();drawControls();
+  }
+  async function localAction(action) {
+    const previous=localKey;
+    const result=await link.send(action);
+    if(previous!==localKey || mode!=='call') return;
+    if(!result) notify(({share:'In Discord, choose Share Your Screen to pick a source.',watch:'Open StreamWindow.exe or drag the pop-out to the EDGE.',call:'Open Discord Desktop and choose your active call.'})[action]||'Couldn’t change audio. Check Discord Desktop.');
+  }
+  function activate(i) {
+    if(demo()) {toggleDemo(i);return;}
+    if(mode==='call') {
+      if(!call?.channel) return;
+      if(i<3) {localAction(['mute','deafen','share'][i]);return;}
+      const body=dialog('Watch on the EDGE','watch');
+      body.innerHTML='<p>In your Discord call, choose a live stream, select Watch Stream, then Pop Out. Move the pop-out to the right half of the EDGE and turn on Stay On Top.</p><div class="row"><button class="secondary" id="callOpen">Open Discord</button><button class="primary" id="moveWindow">Move pop-out</button></div>';
+      $('callOpen').onclick=()=>{localAction('call');};
+      $('moveWindow').onclick=()=>{close();localAction('watch');};
+      return;
+    }
+    if(!deck.getState().ready) {showKeys();return;}
+    if(i===2) {
+      const body=dialog('Screen sharing','share');
+      body.innerHTML='<p>Send Stream Toggle to Discord? This can start broadcasting your configured screen or stop an active share.</p><div class="row"><button class="secondary" id="cancelShare">Cancel</button><button class="primary" id="allowShare">Send toggle</button></div>';
+      $('cancelShare').onclick=close;
+      $('allowShare').onclick=()=>{close();sendKey(2);};
+      $('cancelShare').focus();
+    } else sendKey(i);
+  }
+  function sendKey(i) {
+    if(!demo() && deck.tap(i)) notify('Key '+(i+1)+' sent to Stream Deck');
+    else notify('Key unavailable. Check your Stream Deck connection.');
+  }
+  function close(){ $('sheet').close(); }
+  function dialog(title,kind) {
+    $('notice').hidden=true;
+    $('sheetTitle').textContent=title;
+    modalKind=kind;
+    $('sheetBody').replaceChildren();
+    if(!$('sheet').open) $('sheet').showModal();
+    $('sheet').scrollTop=0;
+    return $('sheetBody');
+  }
+  function showSettings() {
+    const body=dialog('Widget settings','settings');
+    body.innerHTML='<form id="pair"><label for="pairInput">Follow my call</label><div class="row"><input id="pairInput" type="password" spellcheck="false" autocomplete="off" placeholder="Local pairing key" maxlength="24" /><button class="primary">Connect</button></div><p id="pairHelp">Run Start Discord Voice on this PC and enter the 20-character key it displays.</p></form>'+
+      '<form id="connect"><label for="serverInput">Browse a public server</label>'+
+      '<div class="row"><input id="serverInput" type="text" autocomplete="off" spellcheck="false" maxlength="200" placeholder="Paste a channel link or server ID" /><button class="primary">Load</button></div>'+
+      '<p id="help"></p></form><button id="keySetup" class="option">'+icon('audio-lines')+'<span><b>Voice &amp; stream keys</b><small id="deckStatus"></small></span>'+icon('chevron-right')+'</button>'+
+      '<div class="row modes"><button class="secondary" id="tryDemo">Try demo</button><button class="secondary" id="onlyKeys">Controls only</button></div>';
+    const input=$('serverInput');
+    if(nativeKey || localKey) {
+      $('pairInput').value=nativeKey || localKey;
+      if(nativeKey) {$('pairInput').readOnly=true;$('pairHelp').textContent='Edit the local pairing key in iCUE.';}
+    }
+    $('pair').onsubmit=e=>{
+      e.preventDefault();
+      const value=$('pairInput').value.trim().toLowerCase();
+      if(!link.valid(value)) {
+        $('pairHelp').className='error';$('pairHelp').textContent='Use the companion’s 20-character key. Never enter a Discord token.';
+        return;
+      }
+      changeMode('call',value);
+    };
+    if(deck.getState().tiles) $('onlyKeys').textContent='Current call';
+    input.value=nativeValue || read().input || '';
+    if(nativeValue) {input.readOnly=true; input.title='Edit this field in iCUE.';}
+    $('help').textContent=(nativeValue?'Edit the server in iCUE. ':'')+'Shows public voice rooms and up to 100 listed members. The server must have its widget enabled.';
+    $('connect').onsubmit=e=>{
+      e.preventDefault();
+      const parsed=parseSource(input.value);
+      if(!parsed) {
+        $('help').className='error';$('help').textContent='Use a numeric server ID or a discord.com/channels link. Invite links won’t work.';
+        input.focus();return;
+      }
+      const value=parsed.room?'https://discord.com/channels/'+parsed.guild+'/'+parsed.room:parsed.guild;
+      save({input:nativeValue?'':value,view:'live'});
+      changeMode('live',value);
+    };
+    $('deckStatus').textContent=deck.getState().status;
+    $('keySetup').onclick=showKeys;
+    $('tryDemo').onclick=()=>{save({view:'demo',input:'',room:null,guild:null});changeMode('demo');};
+    $('onlyKeys').onclick=()=>{save({view:'controls',input:'',room:null,guild:null});changeMode(deck.getState().tiles?'tiles':'controls');};
+    $('close').focus();
+  }
+  function showKeys() {
+    const body=dialog('Voice & stream keys','keys');
+    const expanded=deck.getState().tiles;
+    body.innerHTML='<p id="deckStatus"></p><p>In iCUE, select a dedicated 4 × '+(expanded?'3':'1')+' virtual device. In Stream Deck, assign the first row from left to right.</p>'+
+      '<ol><li>Discord · Mute</li><li>Discord · Deafen</li><li>Discord · Stream Toggle</li><li>System · Open → StreamWindow.exe</li></ol>'+
+      '<p>For key 4, choose Watch Stream and Pop Out in Discord first. Then select the window to move to the EDGE.</p>'+
+      (expanded?'<p>Use Voice Deck for the remaining keys. Assign Current Voice Channel, Speaker Spotlight and six Dynamic Member Slots. These tiles are read-only.</p>':'')+
+      '<div class="row"><button class="secondary" id="backKeys">Back</button><button class="secondary" id="reconnect">Reconnect</button><button class="primary" id="pluginLink">Get plugin</button></div>';
+    $('deckStatus').textContent=deck.getState().status;
+    $('backKeys').onclick=showSettings;
+    $('reconnect').hidden=!deck.getState().configured;
+    $('reconnect').onclick=()=>{deck.reconnect();drawControls();};
+    $('pluginLink').onclick=()=>openExternal('https://marketplace.elgato.com/product/discord-e3559f36-d31d-4529-ab1f-739955e2ac7a');
+  }
+  $('settings').onclick=$('mode').onclick=showSettings;
+  $('viewToggle').onclick=()=>{
+    if(!demo()) return;
+    focusDemo=!focusDemo;sim.watch=false;
+    if(focusDemo) selected='lounge';
+    $('roster').scrollTop=0;
+    render();
+  };
+  $('fix').onclick=()=>mode==='tiles'?showKeys():showSettings();
+  $('openSaved').onclick=()=>{if(source?.room) openExternal('https://discord.com/channels/'+source.guild+'/'+source.room);};
+  $('refresh').onclick=refresh;
+  $('jump').onclick=()=>{ if(source && validId(selected)) openExternal('https://discord.com/channels/'+source.guild+'/'+selected); };
+  $('close').onclick=close;
+  $('sheet').addEventListener('click',e=>{
+    if(e.target===$('sheet')) {
+      const r=e.target.getBoundingClientRect();
+      if(e.clientX<r.left || e.clientX>r.right || e.clientY<r.top || e.clientY>r.bottom) close();
+    }
+  });
+  window.addEventListener('deckchange',()=>{
+    if($('sheet').open && modalKind==='share' && !deck.getState().ready) close();
+    if(tileFrame) return;
+    tileFrame=requestAnimationFrame(()=>{
+      tileFrame=0;
+      if(mode==='tiles') render();
+      else { drawControls(); if(mode==='controls') drawHeader(); }
+    });
+  });
+  function sync() {
+    deck.sync();
+    const newKey=typeof pairingCode==='string'?pairingCode.trim().toLowerCase():'';
+    const newValue=typeof discordServer==='string'?discordServer.trim():'';
+    const newDevice=typeof virtualDeviceId==='string'?virtualDeviceId:'';
+    const expanded=deck.getState().tiles;
+    if(initialized && newKey===nativeKey && newValue===lastNative && lastDevice===newDevice && lastTiles===expanded) return;
+    const previouslyNative=lastNative!==null && !!lastNative;
+    initialized=true; nativeKey=newKey; nativeValue=lastNative=newValue;lastDevice=newDevice;lastTiles=expanded;
+    const saved=read();
+    if(nativeKey) changeMode('call',nativeKey);
+    else if(expanded) changeMode('tiles');
+    else if(nativeValue) changeMode('live',nativeValue);
+    else if(!previouslyNative && saved.view==='live' && parseSource(saved.input)) changeMode('live',saved.input);
+    else if(newDevice || saved.view==='controls') changeMode('controls');
+    else changeMode('demo');
+  }
+  const events={onICUEInitialized:sync,onDataUpdated:sync};
+  if(typeof icueEvents!=='undefined' && icueEvents) Object.assign(icueEvents,events);
+  else {try { icueEvents=events; } catch { window.icueEvents=events; }}
+  window.addEventListener('pagehide',()=>{stopNetwork();link.stop();});
+  window.addEventListener('pageshow',event=>{if(event.persisted && source){earliest=0;refresh();}else if(event.persisted && localKey) changeMode('call',localKey);});
+  if(typeof iCUE_initialized==='undefined' || iCUE_initialized) sync();
+  else render();
+})();

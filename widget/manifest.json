@@ -1,0 +1,20 @@
+{
+  "author": "Lawrence",
+  "id": "local.lawrence.discordvoice",
+  "name": "Discord Voice",
+  "description": "Follow the active Discord voice call with the optional local companion. Includes demo, server browser and Stream Deck support.",
+  "version": "0.1.0",
+  "min_app_version": "5.54",
+  "min_framework_version": "1.10.0",
+  "preview_icon": "assets/icon.svg",
+  "os": [{"platform": "windows"}],
+  "supported_devices": [{"type": "dashboard_lcd", "features": ["sensor-screen"]}],
+  "interactive": true,
+  "required_plugins": ["widgetbuilder.linkprovider:Url:1.0", "widgetbuilder.streamdeck:StreamDeck:1.2"],
+  "permissions": [
+    {"type": "url", "domain": "127.0.0.1", "port": 48632},
+    {"type": "url", "domain": "discord.com", "port": 443},
+    {"type": "url", "domain": "cdn.discordapp.com", "port": 443},
+    {"type": "application", "application": "Stream Deck"}
+  ]
+}

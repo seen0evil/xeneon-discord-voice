@@ -1,0 +1,72 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>tr('Discord Voice')</title>
+  <link rel="icon" href="assets/icon.svg" type="image/svg+xml" />
+  <link rel="stylesheet" href="voice.css" />
+  <meta name="x-icue-property" content="pairingCode" data-label="tr('Follow my call - pairing key')" data-type="textfield" data-default="''" />
+  <meta name="x-icue-property" content="discordServer" data-label="tr('Server ID or channel link')" data-type="textfield" data-default="''" />
+  <meta name="x-icue-property" content="virtualDeviceId" data-label="tr('Virtual device')" data-type="stream-deck-virtual-device" />
+  <meta name="x-icue-property" content="voiceTiles" data-label="tr('Current call tiles (4 x 3)')" data-type="switch" data-default="false" />
+  <meta name="x-icue-info" content="appStatus" data-label="'Stream Deck'" data-type="app-status" data-default="" application="stream-deck" />
+  <script id="x-icue-groups" type="application/json">
+    [{"title":"tr('Discord Voice')","properties":["pairingCode","discordServer"]},{"title":"tr('Voice controls')","properties":["virtualDeviceId","voiceTiles","appStatus"]}]
+  </script>
+</head>
+<body>
+  <main id="panel">
+    <div class="banner">
+      <div class="brand"><span data-icon="discord"></span>Discord</div>
+      <div class="tools">
+        <button id="mode" aria-label="Widget mode and setup">Demo</button>
+        <button class="round" id="settings" data-icon="settings" aria-label="Settings"></button>
+      </div>
+      <section class="identity">
+        <h1 id="server">Night Shift</h1>
+        <div class="stats"><span id="online"></span><span id="inVoice"></span></div>
+      </section>
+      <button id="viewToggle" hidden></button>
+    </div>
+    <div class="workspace">
+      <section class="rooms" aria-label="Voice channels">
+        <div class="sectionHead"><h2>Voice channels</h2><button id="refresh" aria-label="Refresh server" data-icon="refresh-cw" hidden></button></div>
+        <div id="channels" class="list"></div>
+      </section>
+      <section class="members" aria-label="Selected channel">
+        <div class="sectionHead">
+          <h2 id="roomTitle"></h2>
+          <button id="jump" aria-label="Open channel in Discord" data-icon="external-link" hidden></button>
+        </div>
+        <div id="roster" class="list"></div>
+      </section>
+      <section id="streams" hidden>
+        <div class="sectionHead"><h2 id="streamHead">Streams</h2></div>
+        <div class="list" id="streamList"></div>
+      </section>
+      <section id="tiles" aria-label="Current voice call from Stream Deck" hidden></section>
+      <section class="message" id="empty" hidden>
+        <div class="msgIcon" data-icon="radio"></div>
+        <div><h3 id="emptyTitle"></h3><p id="emptyBody"></p></div>
+        <button class="primary" id="fix">Settings</button>
+        <button class="secondary" id="openSaved" hidden>Open channel</button>
+      </section>
+    </div>
+    <footer id="controls" aria-label="Call controls"></footer>
+    <div id="notice" role="status" hidden></div>
+  </main>
+  <dialog id="sheet" aria-labelledby="sheetTitle">
+    <div class="sheetHead">
+      <h2 id="sheetTitle">Widget settings</h2>
+      <button id="close" class="round" data-icon="x" aria-label="Close"></button>
+    </div>
+    <div id="sheetBody"></div>
+  </dialog>
+  <script src="icons.js"></script>
+  <script src="avatars.js"></script>
+  <script src="deck.js"></script>
+  <script src="local.js"></script>
+  <script src="voice.js"></script>
+</body>
+</html>

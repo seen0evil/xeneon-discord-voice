@@ -1,0 +1,58 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Discord Voice · XENEON EDGE preview</title>
+<style>
+:root{color-scheme:dark;font-family:"Segoe UI",sans-serif;background:#0d0d15;color:#ececf6}
+*{box-sizing:border-box}
+body{margin:0;min-height:100vh;display:flex;justify-content:center;align-items:center;flex-direction:column;gap:20px;overflow:hidden;background:radial-gradient(ellipse at 50% 26%,#222338 0,transparent 76%)}
+#frame{overflow:hidden;border-radius:15px;box-shadow:0 15px 70px #0005,0 0 0 1px #ffffff1a}
+iframe{display:block;border:none;transform-origin:0 0}
+nav,div.sizes{display:flex;align-items:center;justify-content:center;gap:4px}
+nav{min-height:46px;gap:16px;color:#b8b9ce;font-size:14px}
+button{min-width:40px;height:38px;cursor:pointer;color:#b8b9ce;background:none;border:0;border-radius:10px;font:600 14px "Segoe UI",sans-serif;display:grid;place-items:center}
+button:hover{background:#ffffff0c}
+button[aria-pressed=true]{background:#3d3c60;color:white}
+#size{font-variant-numeric:tabular-nums;min-width:93px;text-align:center}
+@media(max-width:440px){button{min-width:34px}nav{gap:7px;font-size:12px}#size{min-width:80px}}
+</style>
+</head>
+<body>
+<div id="frame"><iframe title="Discord Voice widget"></iframe></div>
+<nav aria-label="Preview size">
+  <div class="sizes"><button>S</button><button>M</button><button>L</button><button>XL</button></div>
+  <span id="size"></span>
+  <button id="rotate" title="Rotate EDGE" aria-label="Rotate display"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M2 8A8 8 0 0 1 10 1M2 3v5h5M22 16a8 8 0 0 1-8 7m8-2v-5h-5"/><rect x="4" y="8" width="16" height="8" rx="2" transform="rotate(45 12 12)"/></svg></button>
+  <button id="full" title="Fill window · Esc to return" aria-label="Fill window"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 9V4h5m8 0h5v5m0 6v5h-5M8 20H3v-5"/></svg></button>
+</nav>
+<script>
+const iframe=document.querySelector('iframe'),frame=document.getElementById('frame');
+const nav=document.querySelector('nav'), rotate=document.getElementById('rotate'), full=document.getElementById('full');
+let slot=1,vertical=false,fill=false;
+const buttons=[...document.querySelectorAll('.sizes button')];
+function resize(){
+  const [w,h]=fill?[innerWidth,innerHeight]:vertical?[[696,416],[696,840],[696,1688],[696,2536]][slot]:[[840,344],[840,696],[1688,696],[2536,696]][slot];
+  const scale=fill?1:Math.max(.05,Math.min(1,(innerWidth-24)/w,(innerHeight-90)/h));
+  iframe.width=w;iframe.height=h;iframe.style.transform='scale('+scale+')';
+  frame.style.width=w*scale+'px';frame.style.height=h*scale+'px';
+  frame.style.borderRadius=fill?'0':'15px';
+  nav.style.display=fill?'none':'flex';
+  document.getElementById('size').textContent=w+' × '+h;
+  rotate.setAttribute('aria-pressed',vertical);
+  buttons.forEach((btn,i)=>btn.setAttribute('aria-pressed',i===slot));
+}
+buttons.forEach((btn,i)=>btn.onclick=()=>{slot=i;resize();});
+rotate.onclick=()=>{vertical=!vertical;resize();};
+full.onclick=()=>{fill=true;resize();};
+function escape(e){if(e.key==='Escape' && fill && !iframe.contentDocument?.querySelector('dialog[open]')) {fill=false;resize();}}
+window.addEventListener('keydown',escape);
+window.addEventListener('resize',resize);
+iframe.addEventListener('load',()=>iframe.contentWindow.addEventListener('keydown',escape));
+resize();
+iframe.srcdoc=/*CONTENT*/;
+</script>
+<!-- /*LICENSES*/ -->
+</body>
+</html>
