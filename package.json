@@ -1,4 +1,15 @@
 {
+  "name": "xeneon-discord-voice",
+  "version": "0.7.0",
+  "private": true,
+  "engines": { "node": ">=22" },
+  "scripts": {
+    "test": "node --test deck.test.cjs local/bridge.test.cjs local/rpc.test.cjs",
+    "validate": "icuewidget validate widget",
+    "test:widget": "node behavior.cjs",
+    "test:integration": "node integration.cjs",
+    "preview": "node preview.cjs"
+  },
   "dependencies": {
     "@fontsource-variable/inter": "^6.0.1",
     "@fontsource-variable/plus-jakarta-sans": "^6.0.1",

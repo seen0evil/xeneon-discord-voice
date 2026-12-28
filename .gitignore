@@ -1,0 +1,46 @@
+# Dependencies and generated distributables
+node_modules/
+dist/
+*.icuewidget
+*.zip
+*.exe
+*.dll
+*.pdb
+*.obj
+*.lib
+*.exp
+*.ilk
+*.res
+*.tmp
+*.log
+
+# Browser previews and local test images
+/Discord-Voice-Preview.html
+/qa-preview.html
+/*.png
+/qa/*.png
+/local/*.png
+/test-results/
+/playwright-report/
+/coverage/
+
+# Local state, pairing and credentials
+.env
+.env.*
+!.env.example
+.npmrc
+pairing.json
+sample-settings.json
+*.local.json
+*.key
+*.pem
+*.pfx
+*.p12
+
+# Workstation files
+.vs/
+.vscode/
+.idea/
+Thumbs.db
+Desktop.ini
+.DS_Store

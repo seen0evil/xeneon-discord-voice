@@ -56,7 +56,7 @@ process.chdir(__dirname);
       if(r.url().endsWith('/watch/behind'))behindRequests.push([r.method(),!!r.headers()['x-mirror-id'],r.headers()['x-voice-key']===key,r.postData()]);
     });
     const fs=require('node:fs');
-    const built=fs.readFileSync(process.argv[2]||'../outputs/Discord-Voice-Preview.html','utf8');
+    const built=fs.readFileSync(process.argv[2]||'dist/Discord-Voice-Preview.html','utf8');
     assert.ok(built.includes('127.0.0.1:48632'));
     fs.writeFileSync('qa-preview.html',built.replaceAll('127.0.0.1:48632','127.0.0.1:'+app.server.address().port));
     await p.goto(pathToFileURL(path.resolve('qa-preview.html')).href);

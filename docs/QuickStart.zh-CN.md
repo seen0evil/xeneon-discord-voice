@@ -3,8 +3,8 @@
 ## 升级
 
 1. 建议等通话结束再更新。若旧版启用了 **Start with Windows**，先取消勾选，再从系统托盘退出旧版 Discord Voice。
-2. 解压整个文件夹，保留 **Companion** 目录。双击 [Discord Voice.exe](Discord%20Voice.exe)。程序会沿用原来的应用 ID 和配对信息。可在新版重新勾选 **Start with Windows**。
-3. 点击 **Open iCUE widget**，导入 [新版小组件](Discord-Voice.icuewidget)。程序和小组件都需要升级到 0.7.0。若进入演示模式，点齿轮，选择 **View call** 或 **Pair with PC**。配对时确认两边的六位数字一致。首次使用请参照 [Setup.md](Setup.md)。
+2. 解压整个文件夹，保留 **Companion** 目录。双击 **Discord Voice.exe**。程序会沿用原来的应用 ID 和配对信息。可在新版重新勾选 **Start with Windows**。
+3. 点击 **Open iCUE widget**，导入 **新版小组件** (Discord-Voice.icuewidget)。程序和小组件都需要升级到 0.7.0。若进入演示模式，点齿轮，选择 **View call** 或 **Pair with PC**。配对时确认两边的六位数字一致。首次使用请参照 [Setup.md](Setup.md)。
 
 ## 一键观看
 

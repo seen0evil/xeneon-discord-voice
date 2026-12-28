@@ -4,7 +4,7 @@ process.chdir(__dirname);
 const dest = 'widget/assets/';
 const fonts = ['inter', 'plus-jakarta-sans'];
 const icons = ['settings','x','volume-2','users','mic','mic-off','headphones','headphone-off','screen-share','screen-share-off','monitor-play','monitor','refresh-cw','chevron-right','external-link','arrow-left','check','radio','audio-lines','eye','circle-help','triangle-alert','square-arrow-out-up-right','play','pause','maximize-2','arrow-up-right','moon','info','tv-minimal-play','clapperboard','waves'];
-const svg = {};
+const svg = {'send-behind':'<rect x="2" y="3" width="14" height="12" rx="2" /><path d="M19 9h1a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H10a2 2 0 0 1-2-2v-1M6 6.5h6" />'};
 for (const name of icons) {
   const p = 'node_modules/lucide-static/icons/'+name+'.svg';
   if (!fs.existsSync(p)) { console.log('Missing',name); continue; }

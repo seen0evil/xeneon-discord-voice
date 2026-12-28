@@ -15,4 +15,6 @@ const inner=read('index.html').replace(/<link rel="icon".*?\/>/,'')
 const shell=fs.readFileSync('shell.html','utf8')
   .replace('/*CONTENT*/',()=>JSON.stringify(inner).replace(/</g,'\\u003c'))
   .replace('/*LICENSES*/',()=>read('assets/licenses.txt').replace(/-->/g,'-- >'));
-fs.writeFileSync(process.argv[2]||'../outputs/Discord-Voice-Preview.html',shell);
+const output=process.argv[2]||'dist/Discord-Voice-Preview.html';
+fs.mkdirSync(require('node:path').dirname(output),{recursive:true});
+fs.writeFileSync(output,shell);

@@ -18,8 +18,8 @@
 ## Update from an earlier version
 
 1. Between calls, uncheck **Start with Windows** in the old app if enabled, then exit Discord Voice from its tray menu. Check your mic after switching versions because Discord may restore earlier audio settings.
-2. Extract the new folder and keep **Companion** beside [Discord Voice.exe](Discord%20Voice.exe). Open the new app. It reuses your application ID and pairing key. Turn **Start with Windows** back on if desired.
-3. Select **Open iCUE widget** to import the [updated widget](Discord-Voice.icuewidget). Update both components to 0.7.0 for one-tap pop-out detection and the faster video path. If the widget opens in Demo, tap the gear and choose **View call** or **Pair with PC**. Approve a pairing request only when the six digits match.
+2. Extract the new folder and keep **Companion** beside **Discord Voice.exe**. Open the new app. It reuses your application ID and pairing key. Turn **Start with Windows** back on if desired.
+3. Select **Open iCUE widget** to import the **updated widget** (Discord-Voice.icuewidget). Update both components to 0.7.0 for one-tap pop-out detection and the faster video path. If the widget opens in Demo, tap the gear and choose **View call** or **Pair with PC**. Approve a pairing request only when the six digits match.
 
 ## Video settings and alternatives
 
@@ -47,7 +47,7 @@ If you already see your call, skip this section. A new direct connection require
 2. Copy the Application ID and choose **Use copied ID**, or drag in the developer application page link. Choose **Connect to Discord** and review the authorization in Discord. Never enter a password, account token or client secret.
 3. Choose **Open iCUE widget**. Review its permissions and add Discord Voice to your EDGE. [CORSAIR’s import guide](https://www.corsair.com/us/en/explorer/diy-builder/accessories/how-to-create-a-custom-widget-for-the-xeneon-edge/)
 4. Tap the widget gear, then **Pair with PC**. Compare the six digits with the Windows app. If you initiated the request and both numbers match, select **Codes match · Pair**. The request expires after one minute. No ID or key needs typing.
-5. Join a Discord voice channel. The widget follows your active call. You can also open the [browser demo](Discord-Voice-Preview.html). The demo uses sample artwork and simulated controls. Browser and iCUE pairing are separate.
+5. Join a Discord voice channel. The widget follows your active call. You can also open the **browser demo** (Discord-Voice-Preview.html). The demo uses sample artwork and simulated controls. Browser and iCUE pairing are separate.
 
 ## Everyday use
 
