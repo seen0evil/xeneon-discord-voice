@@ -32,7 +32,7 @@
   }
   function savedArea() {
     const channel=call?.channel?.id;
-    if(mode!=='call' || !channel || !call.mirrorArea || key()!==activeScope) return '';
+    if(mode!=='call' || !channel || !(call.mirrorArea || call.mirrorQuick) || key()!==activeScope) return '';
     return areaRecords().find(r=>r.channel===channel)?.token || '';
   }
   function storeArea(scope,channel,token) {
@@ -302,8 +302,10 @@
     // Keep the active canvas and its backing store intact across voice events.
     if(watching()) return updateBehind();
     const list=$('streamList'), oldScroll=list.scrollTop;
-    const saved=!!savedArea();
-    $('areaOptions').hidden=!saved;
+    const saved=!!savedArea(), quick=mode==='call' && call?.mirrorQuick===true;
+    $('areaOptions').hidden=!saved && !quick;
+    $('optionsLabel').textContent=quick?'Options':'Saved area';
+    $('areaOptions').setAttribute('aria-label',quick?'Watch options':'Saved area options');
     const streams=(room()?.users||[]).filter(u=>u.self&&demo()?sim.share:u.stream);
     $('streamHead').textContent=streams.length?'Streams · '+streams.length:'Streams';
     list.replaceChildren();
@@ -321,13 +323,13 @@
         const name=make('span','streamLabel');
         name.append(avatar,make('span','truncate',user.self?'Your screen':user.name));
         tile.append(badge,play,name);
-        tile.title=demo()?(user.self?'Your stream':'Preview stream'):saved?'Watch saved area':'Watch in Streams';
+        tile.title=demo()?(user.self?'Your stream':'Preview stream'):saved?'Watch saved area':quick?'Watch stream':'Watch in Streams';
         tile.onclick=()=>demo()?toggleDemo(user.self?2:3):showWatch();
         list.append(tile);
       }
       if(!streams.length) {
         const none=make('button','streamCard emptyStream');
-        none.innerHTML=icon('monitor-play')+'<span>'+(saved?'Watch saved area':'Watch a Discord stream')+'</span>';
+        none.innerHTML=icon('monitor-play')+'<span>'+(saved?'Watch saved area':quick?'Watch stream':'Watch a Discord stream')+'</span>';
         none.onclick=showWatch;list.append(none);
       }
     }
@@ -335,6 +337,16 @@
   }
   const player=$('mirrorPlayer'), canvas=$('mirrorCanvas');
   const watching=()=>!player.hidden;
+  function applyDim(dim) {
+    canvas.classList.toggle('dimVideo',dim);
+    $('dimVideo').setAttribute('aria-pressed',String(dim));
+  }
+  $('dimVideo').onclick=()=>{
+    if(activeScope!==key()) return;
+    const dim=!canvas.classList.contains('dimVideo');
+    applyDim(dim);
+    save({dimVideo:dim});
+  };
   let behindRequest=null, recoveryHint, hiddenStop;
   function updateBehind() {
     const button=$('mirrorBehind'), paused=player.dataset.state==='paused';
@@ -384,9 +396,10 @@
     // Clear the old window's pixels immediately on pause or a source change.
     canvas.width=canvas.height=1;
     const matching=state==='matching', finding=matching && player.dataset.method==='detect';
+    const quick=matching && player.dataset.method==='quick';
     $('mirrorGlyph').innerHTML=icon(paused?'pause':matching?'maximize-2':state==='choosing'?'monitor':'waves');
-    $('mirrorTitle').textContent=paused?'Stream paused':searching?'Reconnecting':finding?'Finding stream':matching?'Finding saved area':state==='choosing'?'Choose a window':'Waiting for video';
-    if(!paused) $('mirrorStatus').textContent=searching?'Looking for the video again…':finding?'Keep one Go Live video in focus.':matching?'Keep Discord open on this PC.':state==='choosing'?
+    $('mirrorTitle').textContent=paused?'Stream paused':searching?'Reconnecting':finding || quick?'Finding stream':matching?'Finding saved area':state==='choosing'?'Choose a window':'Waiting for video';
+    if(!paused) $('mirrorStatus').textContent=searching?'Looking for the video again…':quick?(savedArea()?'Checking your saved area first.':'Looking for a Discord pop-out.'):finding?'Keep one Go Live video in focus.':matching?'Keep Discord open on this PC.':state==='choosing'?
       'Select Discord on your main screen.':'Bring Discord back and check the video.';
     if(searching || matching) recoveryHint=setTimeout(()=>{
       if(watching() && player.dataset.state===state) $('mirrorStatus').textContent=
@@ -412,13 +425,13 @@
   }
   function beginMirror(method='manual') {
     if(mode!=='call' || !call?.channel || call.mirror!==true || watching()) return;
-    const restore=method==='saved', detect=method==='detect';
+    const restore=method==='saved', detect=method==='detect', quick=method==='quick';
     if(detect && call.mirrorDetect!==true) {
       close();
       return notify('Finding a stream is unavailable. Choose a window manually.',4500);
     }
     const scope=key(), channel=call.channel.id, owner=localKey;
-    const area=restore?savedArea():'';
+    const area=restore || quick?savedArea():'';
     if(restore && !area) return showWatch();
     if($('sheet').open) close();
     $('notice').hidden=true;
@@ -429,10 +442,10 @@
     player.hidden=false;
     player.dataset.method=method;
     expandMirror(false);
-    mirrorStatus(detect || area?'matching':'choosing');
+    mirrorStatus(detect || quick || area?'matching':'choosing');
     drawControls();
     link.watch({
-      area,detect,
+      area,detect,quick,
       remember(token) {
         if(!detect && owner===localKey && watching()) storeArea(scope,channel,token);
       },
@@ -448,24 +461,27 @@
     });
   }
   function behindHint() {
+    if(call?.mirrorQuick) return '<p class="behindHint quickHint"><span aria-hidden="true">'+icon('send-behind')+'</span><span><strong>Watch</strong> finds an open pop-out and parks it behind iCUE. Turn off <strong>Stay On Top</strong>.</span></p>';
     return call?.mirrorBehind?'<p class="behindHint"><span aria-hidden="true">'+icon('send-behind')+'</span><span><strong>Send behind</strong> keeps Discord open under your game. Minimizing pauses video.</span></p>':'';
   }
   function watchMethods(body,saved) {
     const scope=key(), channel=call.channel.id;
     const manual=saved?
       '<div class="methodTitle">'+icon('maximize-2')+'<b>Saved area</b><span class="truncate" id="areaChannel"></span></div>'+
-      '<p>Watch reuses your crop and any saved pop-out placement. Use Change area to choose another window.</p>'+
+      (call.mirrorQuick?'<p>Watch checks your saved crop first. Change area lets you pick a different window or adjust the crop.</p>':
+        '<p>Watch reuses your crop and any saved pop-out placement. Use Change area to choose another window.</p>')+
       '<div class="row"><button class="secondary" id="forgetArea">Forget area</button><button class="secondary" id="changeArea">Change area</button></div>':
-      '<div class="methodTitle">'+icon('monitor')+'<b>Pop-out or manual crop</b></div>'+
+      '<div class="methodTitle">'+icon('monitor')+'<b>'+(call.mirrorQuick?'Manual crop':'Pop-out or manual crop')+'</b></div>'+
       '<p'+(call.mirrorArea?' class="areaHint"':'')+'>'+
-      (call.mirrorBehind?'For a pop-out, turn off Stay On Top and select <strong>Park behind iCUE</strong> in Windows. Drag to crop and choose <strong>Remember this area</strong>.':
+      (call.mirrorQuick?'Choose a window yourself. Drag to crop and check <strong>Remember this area</strong> to reuse it.':
+       call.mirrorBehind?'For a pop-out, turn off Stay On Top and select <strong>Park behind iCUE</strong> in Windows. Drag to crop and choose <strong>Remember this area</strong>.':
         'Choose a Discord window and drag to crop.'+(call.mirrorArea?' Select <strong>Remember this area</strong> to reuse the crop.':' Audio stays in Discord.'))+'</p>'+
       '<div class="row"><button class="secondary" id="chooseSource">Choose window</button></div>';
-    body.innerHTML='<div class="watchMethods"><section class="findMethod">'+
+    body.innerHTML=(call.mirrorQuick?behindHint():'')+'<div class="watchMethods"><section class="findMethod">'+
       '<div class="methodTitle">'+icon('monitor-play')+'<b>Focused video</b><span class="trial">Experimental</span></div>'+
       '<p>Play one Go Live stream in Discord’s main window and click the video to focus it. No pop-out needed. Overlays may appear here.</p>'+
       '<div class="row"><button class="primary" id="findStream">Find playing stream</button><button class="secondary" id="callOpen">Open Discord</button></div>'+
-      '</section><section>'+manual+'</section></div>'+behindHint();
+      '</section><section>'+manual+'</section></div>'+(call.mirrorQuick?'':behindHint());
     $('findStream').onclick=()=>{
       if(scope===key() && channel===call?.channel?.id && $('sheet').open && modalKind==='watch') beginMirror('detect');
     };
@@ -482,8 +498,12 @@
       $('dismissWatch').onclick=close;
       return;
     }
+    if(call.mirrorQuick) return beginMirror('quick');
     if(savedArea()) return beginMirror('saved');
-    const body=dialog('Watch in Streams','watch');
+    showSources();
+  }
+  function showSources() {
+    const body=dialog(call.mirrorQuick?'Watch options':'Watch in Streams','watch');
     if(call.mirrorDetect) return watchMethods(body,false);
     body.innerHTML='<div class="watchIntro"><span>'+icon('monitor-play')+'</span><div><b>Play the stream in Discord first.</b>'+
       '<p>Use your main Discord window. No pop-out needed.</p></div></div>'+
@@ -495,9 +515,13 @@
     $('chooseSource').onclick=()=>beginMirror();
   }
   $('areaOptions').onclick=()=>{
-    if(watching() || !savedArea()) return;
+    if(watching() || mode!=='call' || !call?.channel || !call.mirror) return;
+    if(!savedArea()) {
+      if(call.mirrorQuick) showSources();
+      return;
+    }
     const scope=key(), channel=call.channel.id;
-    const body=dialog('Saved area','watch');
+    const body=dialog(call.mirrorQuick?'Watch options':'Saved area','watch');
     if(call.mirrorDetect) watchMethods(body,true);
     else body.innerHTML='<div class="watchIntro"><span>'+icon('maximize-2')+'</span><div><b>One-tap Watch</b><p id="areaChannel" class="truncate"></p></div></div>'+
       '<p>Watch shows the same part of Discord each time. Check that the stream is still in that spot before you tap.</p>'+
@@ -670,6 +694,7 @@
     link.cancelPair();
     $('notice').hidden=true;
     $('sheetTitle').textContent=title;
+    $('dimVideo').hidden=kind!=='watch' || !call?.mirror;
     modalKind=kind;
     $('sheetBody').replaceChildren();
     if(!$('sheet').open) $('sheet').showModal();
@@ -847,6 +872,7 @@
       ((newValue!==lastNative && !!newValue) || (newDevice!==lastDevice && !!newDevice) || expanded!==lastTiles);
     initialized=true; activeScope=scope; nativeKey=newKey; nativeValue=lastNative=newValue;lastDevice=newDevice;lastTiles=expanded;
     const saved=read();
+    applyDim(saved.dimVideo===true);
     if(nativeKey) changeMode('call',nativeKey);
     else if(!changedSource && saved.view==='call' && link.valid(saved.pairedKey)) changeMode('call',saved.pairedKey);
     else if(expanded) changeMode('tiles');

@@ -51,11 +51,11 @@ internal static class PlayerWindows
         return false;
     }
 
-    public static bool RegularWindow(IntPtr h, int pid)
+    static bool RegularWindow(IntPtr h, int pid, bool allowMinimized)
     {
         int owner, cloaked;
         if (GetWindowThreadProcessId(h, out owner) == 0 || owner != pid ||
-            IsIconic(h) || !IsWindowVisible(h) || !IsWindowEnabled(h) || GetWindow(h, 4) != IntPtr.Zero ||
+            (!allowMinimized && IsIconic(h)) || !IsWindowVisible(h) || !IsWindowEnabled(h) || GetWindow(h, 4) != IntPtr.Zero ||
             DwmGetWindowAttribute(h,14,out cloaked,4)!=0 || cloaked!=0) return false;
         // Exclude tools, always-on-top popouts and no-activate windows.
         const int Unwanted = 0x80 | 0x08 | 0x08000000;
@@ -63,6 +63,19 @@ internal static class PlayerWindows
             return false;
         var name = new StringBuilder(128);
         return GetClassName(h, name, name.Capacity) > 0 && name.ToString() == "Chrome_WidgetWin_1";
+    }
+    public static bool RegularWindow(IntPtr h, int pid) { return RegularWindow(h,pid,false); }
+
+    // A detached player must be distinct from the app's main Discord window.
+    // A minimized main window is fine. Never inspect a sibling's UI or title.
+    public static bool HasSibling(IntPtr h,int pid)
+    {
+        bool found=false;
+        if(!EnumWindows(delegate(IntPtr other,IntPtr unused) {
+            if(other!=h && !found && RegularWindow(other,pid,true))found=true;
+            return true;
+        },IntPtr.Zero))return false;
+        return found;
     }
 
     public static Dictionary<IntPtr, int> Candidates()

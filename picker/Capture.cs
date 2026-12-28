@@ -9,6 +9,7 @@ using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading;
+using Microsoft.Win32.SafeHandles;
 
 // Never capture a display. Only a manual choice or an unambiguous match to
 // a previously approved crop reaches Windows Graphics Capture on the MTA.
@@ -112,27 +113,93 @@ static class Frame {
         int b=(int)Math.Floor((area.Bottom-fit.Top)*(double)image.Height/fit.Height);
         return r-l>=8 && b-t>=8?Rectangle.FromLTRB(l,t,r,b):Rectangle.Empty;
     }
+    public static void Draw(Bitmap source,Rectangle crop,Bitmap result) {
+        using(var g=Graphics.FromImage(result))
+        using(var attr=new ImageAttributes()) {
+            g.CompositingMode=CompositingMode.SourceCopy;
+            g.InterpolationMode=InterpolationMode.Bilinear;
+            g.PixelOffsetMode=PixelOffsetMode.Half;
+            attr.SetWrapMode(WrapMode.TileFlipXY);
+            g.DrawImage(source,new Rectangle(Point.Empty,result.Size),crop.X,crop.Y,crop.Width,crop.Height,GraphicsUnit.Pixel,attr);
+        }
+    }
     public static Bitmap Scale(Bitmap source,Rectangle crop,Size limit) {
         var size=Fit(limit,crop.Size,false).Size;
         var result=new Bitmap(size.Width,size.Height,PixelFormat.Format32bppRgb);
-        try {
-            using(var g=Graphics.FromImage(result))
-            using(var attr=new ImageAttributes()) {
-                g.CompositingMode=CompositingMode.SourceCopy;
-                g.InterpolationMode=InterpolationMode.Bilinear;
-                g.PixelOffsetMode=PixelOffsetMode.Half;
-                attr.SetWrapMode(WrapMode.TileFlipXY);
-                g.DrawImage(source,new Rectangle(Point.Empty,size),crop.X,crop.Y,crop.Width,crop.Height,GraphicsUnit.Pixel,attr);
-            }
-            return result;
-        } catch {result.Dispose();throw;}
+        try {Draw(source,crop,result);return result;}
+        catch {result.Dispose();throw;}
     }
     public static string Jpeg(Bitmap source,Rectangle crop) {
-        using(var result=Scale(source,crop,new Size(960,540)))
-        using(var buffer=new MemoryStream()) {
-            result.Save(buffer,ImageFormat.Jpeg);
-            return Convert.ToBase64String(buffer.GetBuffer(),0,(int)buffer.Length);
+        using(var encoder=new VideoEncoder())return encoder.Jpeg(source,crop);
+    }
+}
+
+// One encoder per session. Preserve SDR RGB values (no brightness, contrast or
+// gamma remap) and retain finer highlight detail than the default JPEG quality.
+sealed class VideoEncoder : IDisposable {
+    static readonly ImageCodecInfo codec=Array.Find(ImageCodecInfo.GetImageEncoders(),c=>c.FormatID==ImageFormat.Jpeg.Guid);
+    readonly EncoderParameters options=new EncoderParameters(1);
+    readonly MemoryStream buffer=new MemoryStream(131072);
+    Bitmap scaled;
+    public VideoEncoder() {options.Param[0]=new EncoderParameter(System.Drawing.Imaging.Encoder.Quality,96L);}
+    string Save(Bitmap image) {
+        buffer.SetLength(0);
+        image.Save(buffer,codec,options);
+        return Convert.ToBase64String(buffer.GetBuffer(),0,(int)buffer.Length);
+    }
+    public string Jpeg(Bitmap source,Rectangle crop) {
+        if(crop.Width<=0 || crop.Height<=0 || crop.X<0 || crop.Y<0 ||
+           crop.X>source.Width-crop.Width || crop.Y>source.Height-crop.Height)throw new ArgumentOutOfRangeException("crop");
+        var size=Frame.Fit(new Size(960,540),crop.Size,false).Size;
+        if(size==source.Size)return Save(source);
+        if(size==crop.Size) {
+            // Encode at native resolution without drawing a second bitmap.
+            // Preserve the source pitch and keep the underlying pixels locked
+            // until the encoder and this short-lived view have both finished.
+            var pixels=source.LockBits(crop,ImageLockMode.ReadOnly,PixelFormat.Format32bppRgb);
+            try {
+                using(var image=new Bitmap(crop.Width,crop.Height,pixels.Stride,PixelFormat.Format32bppRgb,pixels.Scan0))
+                    return Save(image);
+            } finally {source.UnlockBits(pixels);}
         }
+        if(scaled==null || scaled.Size!=size) {
+            if(scaled!=null)scaled.Dispose();
+            scaled=new Bitmap(size.Width,size.Height,PixelFormat.Format32bppRgb);
+        }
+        Frame.Draw(source,crop,scaled);
+        return Save(scaled);
+    }
+    public void Dispose() {if(scaled!=null)scaled.Dispose();buffer.Dispose();options.Dispose();}
+}
+
+// Keep the capture cadence independent of encoding time. A process-local
+// high-resolution timer avoids changing the system-wide multimedia timer.
+sealed class VideoClock : WaitHandle {
+    [DllImport("kernel32.dll",EntryPoint="CreateWaitableTimerExW")]
+    static extern SafeWaitHandle CreateTimer(IntPtr attributes,IntPtr name,uint flags,uint access);
+    [DllImport("kernel32.dll")]
+    static extern bool SetWaitableTimer(SafeWaitHandle timer,ref long time,int period,IntPtr callback,IntPtr arg,bool resume);
+    readonly WaitHandle[] waits;
+    readonly ManualResetEventSlim cancel;
+    long next;
+    public VideoClock(ManualResetEventSlim stop) {
+        cancel=stop;
+        SafeWaitHandle=CreateTimer(IntPtr.Zero,IntPtr.Zero,2,0x100002);
+        waits=new WaitHandle[]{stop.WaitHandle,this};
+    }
+    public bool Tick(bool video) {
+        long remaining=next-Stopwatch.GetTimestamp();
+        if(remaining>0) {
+            long delay=-(remaining*10000000L/Stopwatch.Frequency+1);
+            if(!SafeWaitHandle.IsInvalid && SetWaitableTimer(SafeWaitHandle,ref delay,0,IntPtr.Zero,IntPtr.Zero,false)) {
+                if(WaitAny(waits)==0)return false;
+            } else if(cancel.Wait((int)((-delay+9999)/10000)))return false;
+        }
+        long period=Stopwatch.Frequency/(video?30:10);
+        long now=Stopwatch.GetTimestamp();
+        // Never try to catch up a backlog after a slow frame or blocked pipe.
+        next=next==0 || now-next>period/4?now+period:next+period;
+        return !cancel.IsSet;
     }
 }
 
@@ -230,15 +297,15 @@ sealed partial class MirrorSession {
                 live=true;
             }
             var full=new Rectangle(0,0,w,h);
-            using(var raw=new Bitmap(w,h,PixelFormat.Format32bppRgb)) {
+            using(var raw=new Bitmap(w,h,PixelFormat.Format32bppRgb))
+            using(var encoder=new VideoEncoder())
+            using(var cadence=new VideoClock(cancel)) {
                 var clock=Stopwatch.StartNew();
-                long due=0,firstDeadline=10000;
+                long firstDeadline=10000;
                 long layout=0;
                 var confirmed=detection==null?null:new ConfirmedFrames();
                 bool gotFrame=false,streaming=false;
-                while(!cancel.IsSet) {
-                    if(cancel.Wait((int)Math.Max(0,due-clock.ElapsedMilliseconds)))break;
-                    due=clock.ElapsedMilliseconds+85;
+                while(cadence.Tick(live && !paused)) {
                     string state=source.Check(process);
                     if(state=="paused") {
                         if(detection!=null)return "paused";
@@ -264,10 +331,7 @@ sealed partial class MirrorSession {
                         if(ready!=null && !cancel.IsSet) {
                             var check=detection.Current;
                             if(check==null || check.Segment!=segment)return "waiting";
-                            if(check.Layout==layout) {
-                                OutputFrame(ready);
-                                due=clock.ElapsedMilliseconds+85;
-                            }
+                            if(check.Layout==layout)OutputFrame(ready);
                         }
                         if(!sent && clock.ElapsedMilliseconds>=10000)return "notfound";
                     }
@@ -295,7 +359,7 @@ sealed partial class MirrorSession {
                     gotFrame=true;
                     paused=false;
                     if(publish) {
-                        string jpg=Frame.Jpeg(raw,crop);
+                        string jpg=encoder.Jpeg(raw,crop);
                         state=source.Check(process);
                         if(state=="paused"){if(detection!=null)return "paused";continue;}
                         if(state!=null)return state;
@@ -305,7 +369,6 @@ sealed partial class MirrorSession {
                             if(check.Layout==location.Layout)confirmed.Store(check,jpg);
                         } else {
                             if(!cancel.IsSet)OutputFrame(jpg);
-                            due=clock.ElapsedMilliseconds+85;
                         }
                     } else {
                         Put(Frame.Scale(raw,full,new Size(960,540)));

@@ -30,6 +30,9 @@ sealed class MirrorFixture : Form {
     [DllImport("user32.dll")] static extern bool SetWindowPos(IntPtr hwnd,IntPtr z,int x,int y,int w,int h,uint flags);
     [DllImport("user32.dll")] static extern bool ShowWindow(IntPtr hwnd,int command);
     Color fill=Color.Empty;
+    // Present a complete pattern at once. A faster reader may otherwise sample
+    // the form's background erase between the two GDI paint operations.
+    MirrorFixture(){DoubleBuffered=true;}
     protected override CreateParams CreateParams {
         get{var p=base.CreateParams;p.ExStyle|=0x08000080;return p;}
     }
@@ -156,7 +159,11 @@ sealed class MirrorFixture : Form {
         Console.WriteLine("NONE");
         return 0;
     }
-    static int DetectFixture(MirrorFixture panel,int test) {
+    sealed class FakePlacement : IDisposable {
+        internal int closed;
+        public void Dispose(){closed++;}
+    }
+    static int DetectFixture(MirrorFixture panel,int test,bool quick=false) {
         panel.Text="Player detection fixture";
         panel.ClientSize=test==1?new Size(490,270):new Size(480,270);
         Pump(panel);
@@ -165,11 +172,19 @@ sealed class MirrorFixture : Form {
         string result=null;
         using(var gone=new ManualResetEventSlim())
         using(var buffer=new StringWriter()) {
-            var controller=new Thread(new ThreadStart(delegate{result=Detection.Run(windows,buffer,gone);}));
+            var lease=new FakePlacement();
+            int placed=0;
+            Func<WindowSource,IDisposable> place=delegate(WindowSource w) {
+                if(w!=source)throw new InvalidOperationException();
+                ++placed;
+                return lease;
+            };
+            var controller=new Thread(new ThreadStart(delegate{result=Detection.Run(windows,buffer,gone,quick?place:null);}));
             controller.IsBackground=true;controller.Start();
             var clock=Stopwatch.StartNew();
             while(controller.IsAlive && clock.ElapsedMilliseconds<8000)Pump(panel);
             if(controller.IsAlive){gone.Set();return 61;}
+            if(placed!=(quick && test!=0?1:0) || lease.closed!=placed)return 69;
             if(test<2)return result=="notfound" && buffer.ToString().Length==0?0:62+test;
             if(result!="changed")return 64;
             int before=0,after=0;
@@ -181,10 +196,11 @@ sealed class MirrorFixture : Form {
                     var c=jpeg.GetPixel(120,135);
                     if(c.G>c.B+40 && after==0)before++;
                     else if(c.B>c.G+40)after++;
-                    else return 67;
+                    else {Console.WriteLine("Unexpected panel color {0} after {1} right and {2} left.",c,before,after);return 67;}
                 }
             }
-            if(before==0 || after==0 || before+after>29)return 68;
+            // Eight 300 ms heartbeats at 30 Hz, with a small scheduling margin.
+            if(before==0 || after==0 || before+after>74)return 68;
             Console.WriteLine("Confirmed right crop, then left crop. Frames: "+before+", "+after+".");
             return 0;
         }
@@ -291,6 +307,7 @@ sealed class MirrorFixture : Form {
     }
     [STAThread] static int Main(string[] args) {
         if(args.Length==2 && (args[0]=="--window" || args[0]=="--follow"))return Stub(args[0]=="--follow");
+        if(args.Length==2 && (args[0]=="--popout" || args[0]=="--follow-popout"))return Stub(args[0]=="--follow-popout");
         if(args.Length!=1 || args[0]!="--synthetic")return 64;
         SetProcessDPIAware();
         using(var panel=new MirrorFixture{Text="Fixture",FormBorderStyle=FormBorderStyle.None,ShowInTaskbar=false,
@@ -305,6 +322,10 @@ sealed class MirrorFixture : Form {
             for(int i=0;i<3;i++) {
                 int status=DetectFixture(panel,i);
                 Console.WriteLine(new[]{"Ambiguous player","Mismatched source","Detection and layout change"}[i]+
+                    (status==0?" PASS":" FAIL at check "+status));
+                if(status!=0)return status;
+                status=DetectFixture(panel,i,true);
+                Console.WriteLine("Quick Watch "+new[]{"ambiguous","size mismatch","confirmed video and lease cleanup"}[i]+
                     (status==0?" PASS":" FAIL at check "+status));
                 if(status!=0)return status;
             }

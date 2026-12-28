@@ -95,6 +95,7 @@ test('preflight, origin, host, pairing, method and exact routes', async t => {
   assert.match(pre.headers['access-control-allow-headers'], /X-Mirror-Id/i);
   assert.match(pre.headers['access-control-allow-headers'], /X-Mirror-Area/i);
   assert.match(pre.headers['access-control-allow-headers'], /X-Mirror-Mode/i);
+  assert.match(pre.headers['access-control-allow-headers'], /X-Mirror-Wait/i);
   for (const route of ['/state','/mute','/deafen','/call','/share','/watch','/watch/stop','/watch/behind','/frame']) {
     const method = route === '/state' || route === '/frame' ? 'GET' : 'POST';
     const a = await send(route, method, { Cookie: 'key=' + key });
@@ -326,9 +327,9 @@ const frame = n => Buffer.from([0xff,0xd8,n,0xff,0xd9]);
 const packet = n => 'LIVE '+frame(n).toString('base64')+'\r\n';
 async function captureTest(t) {
   const opened=[], output=[], time=timeMachine();
-  const app=await fake(t,null,{time, emit:e=>output.push(e), openMirror(useArea,detect) {
+  const app=await fake(t,null,{time, emit:e=>output.push(e), openMirror(useArea,detect,quick) {
     const child=Object.assign(new EventEmitter(), {
-      stdout:new PassThrough(),stdin:new PassThrough(),useArea,detect,killed:false,kill(){this.killed=true;}
+      stdout:new PassThrough(),stdin:new PassThrough(),useArea,detect,quick,killed:false,kill(){this.killed=true;}
     });
     opened.push(child);
     return child;
@@ -524,6 +525,63 @@ test('detection is explicit, cannot carry a saved area or inject options, and ab
   await detect(other);
   await a.time.tick(8000);await a.frame(other);await a.time.tick(7001);
   assert.ok(a.opened.at(-1).killed);
+});
+test('one tap asks for a pop-out or approved crop, with explicit picker fallback',async t=>{
+  const a=await captureTest(t);
+  assert.equal((await a.send('/state')).body.mirrorQuick,true);
+  const quick=(extra,id=first)=>a.send('/watch','POST',{...mirrorHeaders(id),'X-Mirror-Mode':'quick',...extra});
+  assert.equal((await quick({})).code,400);
+  assert.equal((await quick({'X-Mirror-Area':'--window 100'})).code,400);
+  assert.equal((await quick({'X-Mirror-Area':'new','X-Mirror-Mode':'quick --window'})).code,400);
+  assert.equal(a.opened.length,0);
+  assert.equal((await quick({'X-Mirror-Area':'new'})).body.status,'matching');
+  const child=a.opened[0];
+  assert.ok(child.useArea && child.quick && !child.detect);
+  assert.match(child.stdin.read().toString(),/^AREA [a-f0-9]{64} new\n$/);
+  assert.equal((await a.frame()).headers['x-mirror-state'],'matching');
+  child.stdout.write(packet(3));
+  const seen=await a.frame();
+  assert.deepEqual(seen.body,frame(3));
+  assert.equal(seen.headers['x-mirror-area'],undefined);
+  await a.stop();
+  const saved=Buffer.from('opaque saved area').toString('base64');
+  assert.equal((await quick({'X-Mirror-Area':saved},other)).code,200);
+  assert.ok(a.opened[1].stdin.read().toString().endsWith(' '+saved+'\n'));
+  a.opened[1].stdout.write('PICKING\n');
+  assert.equal((await a.frame(other)).headers['x-mirror-state'],'choosing');
+  a.opened[1].stdout.write('AREA clear\n'+packet(8));
+  assert.equal((await a.frame(other)).headers['x-mirror-area'],'clear');
+  await a.stop(other);
+});
+test('a bounded frame wait wakes on fresh video, interruption, timeout and ownership loss',async t=>{
+  const a=await captureTest(t);
+  await a.area();
+  const child=a.opened[0], headers={...mirrorHeaders(),'X-Mirror-Wait':'1'};
+  const wait=()=>a.send('/frame','GET',headers);
+  child.stdout.write(packet(1));
+  assert.deepEqual((await wait()).body,frame(1));
+  async function pending(){
+    const outstanding=wait();
+    // Issue a second request after the first arrives at the bridge.
+    await new Promise(resolve=>a.bridge.server.once('request',()=>setImmediate(resolve)));
+    assert.equal((await a.frame(other)).code,410);
+    return {outstanding};
+  }
+  let p=await pending();
+  child.stdout.write(packet(2)+packet(3));
+  assert.deepEqual((await p.outstanding).body,frame(3));
+  p=await pending();
+  child.stdout.write(packet(4)+'WAITING\n');
+  assert.equal((await p.outstanding).headers['x-mirror-state'],'searching');
+  child.stdout.write(packet(5));
+  assert.deepEqual((await wait()).body,frame(5));
+  p=await pending();
+  await a.time.tick(46);
+  assert.equal((await p.outstanding).code,204);
+  p=await pending();
+  a.events.onUpdate({...a.state,channel:null});
+  assert.equal((await p.outstanding).code,410);
+  assert.ok(child.stdin.writableEnded);
 });
 test('manual Stop revokes access immediately and lets the picker return a parked window',async t=>{
   const a=await captureTest(t);

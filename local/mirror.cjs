@@ -3,9 +3,10 @@ const path = require('node:path');
 const {spawn} = require('node:child_process');
 const {timingSafeEqual, createHmac} = require('node:crypto');
 
-function launchMirror(useArea, detect) {
+function launchMirror(useArea, detect, quick) {
   // Fixed sibling GUI app, no URL, token, HWND or command from HTTP.
-  return spawn(path.join(__dirname, 'StreamMirror.exe'), detect ? ['--detect'] : useArea ? ['--area'] : [], {
+  const args=quick ? ['--quick'] : detect ? ['--detect'] : useArea ? ['--area'] : [];
+  return spawn(path.join(__dirname, 'StreamMirror.exe'), args, {
     shell: false, cwd: __dirname, stdio: ['pipe','pipe','ignore']
   });
 }
@@ -64,6 +65,7 @@ function createMirror({key, time, emit, openMirror = launchMirror}) {
     last = {id:m.id, reason:reasons.get(reason) || reasons.get('failed')};
     m.frame = null;
     m.approval = null;
+    m.pull?.();
     m.pending = '';
     time.cancel(m.idle);
     time.cancel(m.deadline);
@@ -121,16 +123,17 @@ function createMirror({key, time, emit, openMirror = launchMirror}) {
     if (matches(id,last)) return reply(409,{error:'Please start a new preview.'});
     const useArea = area !== undefined;
     const detect = mode === 'detect';
-    if (mode !== undefined && (!detect || useArea)) {
+    const quick = mode === 'quick';
+    if (mode !== undefined && !(detect && !useArea) && !(quick && useArea)) {
       return reply(400,{error:'Choose one source mode.'});
     }
     if (useArea && area !== 'new' && !validArea(area)) {
       return reply(400,{error:'Choose a new stream area.'});
     }
     let child;
-    try { child = openMirror(useArea,detect); }
+    try { child = openMirror(useArea,detect,quick); }
     catch { return reply(503,{error:reasons.get('missing')}); }
-    const m = active = {id:Buffer.from(id, 'hex'),child,channelId,useArea,detect,frame:null,pending:''};
+    const m = active = {id:Buffer.from(id, 'hex'),child,channelId,useArea,detect,quick,frame:null,pending:''};
     child.once('error', () => end(m,'missing'));
     child.once('close', () => {m.closed=true;time.cancel(m.shutdown);end(m,'closed');});
     child.stdout.on('error', () => end(m,'failed'));
@@ -146,10 +149,11 @@ function createMirror({key, time, emit, openMirror = launchMirror}) {
         m.pending = m.pending.slice(i+1);
         line(m,s);
       }
+      if(m.frame || m.state!=='live')m.pull?.();
     });
     touch(m);
     m.deadline = time.after(() => end(m,detect?'notfound':'timeout'),detect?15000:180000);
-    update(m, detect || (useArea && area !== 'new') ? 'matching' : 'choosing');
+    update(m, quick || detect || (useArea && area !== 'new') ? 'matching' : 'choosing');
     if (useArea) {
       // Bind reuse to this pairing and the current RPC channel. Neither the
       // channel ID nor the pairing key is made available to the capture helper.
@@ -157,7 +161,7 @@ function createMirror({key, time, emit, openMirror = launchMirror}) {
       try { child.stdin.write('AREA '+context+' '+area+'\n','ascii'); }
       catch { end(m,'failed');return reply(503,{error:reasons.get('failed')}); }
     }
-    reply(200,{status:'choosing'});
+    reply(200,{status:quick?'matching':'choosing'});
   }
   function request(req,res,reply,channelId) {
     const id = req.headers['x-mirror-id'];
@@ -173,6 +177,28 @@ function createMirror({key, time, emit, openMirror = launchMirror}) {
       return reply(200,{status:'stopped'});
     }
     touch(m);
+    // The decoder consumes only one frame at a time. If this poll arrives
+    // just ahead of capture, wait for the next image instead of skipping a
+    // display interval. At most one pending response exists per session.
+    if(req.headers['x-mirror-wait']==='1' && m.delivered && !m.frame && m.state==='live' && !m.pull) {
+      const closed=()=>finish(true);
+      const finish=(aborted=false)=>{
+        if(m.pull!==finish)return;
+        m.pull=null;
+        time.cancel(timer);
+        res.off('close',closed);
+        if(aborted || res.destroyed || res.writableEnded)return;
+        if(active!==m)return reply(410,{error:last?.reason || reasons.get('stopped')});
+        return deliver(m,res,reply);
+      };
+      const timer=time.after(finish,45);
+      m.pull=finish;
+      res.once('close',closed);
+      return;
+    }
+    return deliver(m,res,reply);
+  }
+  function deliver(m,res,reply) {
     res.setHeader('X-Mirror-State',m.state);
     if (!m.frame) return reply(204);
     const frame = m.frame;

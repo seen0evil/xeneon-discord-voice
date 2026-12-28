@@ -74,6 +74,7 @@ window.callLink = (() => {
   let mirror=null;
   const updateHint='Update the Discord Voice companion on this PC to watch in Streams.';
   const detectHint='Finding a stream needs Discord Voice 0.5.0 or later. You can still choose a window manually.';
+  const quickHint='One-tap Watch needs Discord Voice 0.7.0 or later. Open Options to choose a window.';
   // The companion owns the encrypted crop record. Treat it as opaque bytes.
   const validArea=value=>typeof value==='string' && value.length>0 && value.length<=2048 &&
     value.length%4===0 && /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(value);
@@ -91,10 +92,13 @@ window.callLink = (() => {
     session.ended(message);
   }
   function mirrorFetch(session,path,timeout,area='') {
-    // Start options are mutually exclusive and never go to /frame or /watch/stop.
+    // Quick Watch is allowed a crop. Focused detection never receives one.
+    // Only the start request gets these options, never frame, behind or stop.
     let headers=session.headers;
-    if(path==='watch' && session.detect) headers={...headers,'X-Mirror-Mode':'detect'};
+    if(path==='watch' && session.quick) headers={...headers,'X-Mirror-Mode':'quick','X-Mirror-Area':area || 'new'};
+    else if(path==='watch' && session.detect) headers={...headers,'X-Mirror-Mode':'detect'};
     else if(path==='watch' && area) headers={...headers,'X-Mirror-Area':area};
+    else if(path==='frame' && session.waitForFrame) headers={...headers,'X-Mirror-Wait':'1'};
     return fetch(endpoint+path,{
       method:path==='frame'?'GET':'POST',headers,credentials:'omit',
       redirect:'error',cache:'no-store',referrerPolicy:'no-referrer',
@@ -135,6 +139,7 @@ window.callLink = (() => {
   }
   function retryFrame(session) {
     if(mirror!==session) return;
+    session.nextDue=0;
     session.lastFrame=0;
     session.status('searching');
     session.misses=(session.misses || 0)+1;
@@ -150,19 +155,27 @@ window.callLink = (() => {
       return;
     }
     const start=performance.now();
-    let cadence=100;
+    let idleDelay=0;
     try {
       const response=await mirrorFetch(session,'frame',2200);
       if(mirror!==session) return;
       if(session.stateFailures) return retryFrame(session);
       if(response.status===204) {
         const state=response.headers.get('X-Mirror-State');
+        session.nextDue=0;
         if(['choosing','paused','matching','searching'].includes(state)) {
           if(state==='choosing') session.manual=true;
-          cadence=state==='paused'?350:state==='choosing'?210:155;
+          idleDelay=state==='paused'?350:state==='choosing'?210:state==='matching'?95:155;
           session.lastFrame=0;
           session.status(session.detect && state==='choosing'?'matching':state);
-        } else if(state!=='live' || !session.lastFrame || start-session.lastFrame>2600) session.status('waiting');
+        } else {
+          // A single miss is often the gap just before the next frame. Back
+          // off on a quiet source rather than polling an empty buffer at 30 Hz.
+          session.empties=(session.empties || 0)+1;
+          idleDelay=session.empties===1?14:session.empties<5?34:95;
+          if(session.waitForFrame) idleDelay=Math.max(4,idleDelay-(performance.now()-start));
+          if(state!=='live' || !session.lastFrame || start-session.lastFrame>2600) session.status('waiting');
+        }
       } else if(response.status===200 && /^image\/jpeg(?:;|$)/i.test(response.headers.get('Content-Type')||'')) {
         // Pass in-memory bytes straight to the decoder. No blob URLs or data URLs.
         const jpeg=await response.blob();
@@ -175,6 +188,7 @@ window.callLink = (() => {
           session.hasFrame=true;
           session.frame(bitmap);
           session.lastFrame=performance.now();
+          session.empties=0;
           if(session.supportsAreas && !session.saved && mirror===session) {
             const choice=response.headers.get('X-Mirror-Area');
             if(choice==='clear' || validArea(choice)) {
@@ -194,19 +208,32 @@ window.callLink = (() => {
         await mirrorError(session,response);
         return;
       }
-      // Only schedule a new request once the preceding image is decoded and painted.
+      // One in-flight frame, paced by a monotonic clock. Fetch immediately
+      // when decoding took a whole frame, skipping missed slots instead of
+      // building up a queue. Never use a visibility-throttled animation loop.
       session.misses=0;
-      if(mirror===session) session.timer=setTimeout(()=>nextFrame(session),Math.max(0,cadence-(performance.now()-start)));
+      if(mirror!==session) return;
+      if(idleDelay) {
+        session.timer=setTimeout(()=>nextFrame(session),idleDelay);
+        return;
+      }
+      const now=performance.now();
+      // Ask a few milliseconds early when the companion can hold the GET
+      // until its next 30 FPS frame. Older companions return immediately.
+      session.nextDue=Math.max(now,(session.nextDue || start)+(session.waitForFrame?29:1000/30));
+      if(session.nextDue<=now) nextFrame(session);
+      else session.timer=setTimeout(()=>nextFrame(session),session.nextDue-now);
     } catch {
       retryFrame(session);
     }
   }
-  async function watch({status,frame,ended,area='',detect=false,remember=()=>{}}) {
+  async function watch({status,frame,ended,area='',detect=false,quick=false,remember=()=>{}}) {
     if(mirror) return;
     if(!key || !current?.channel || current.mirror!==true) return ended(updateHint);
     if(detect && (detect!==true || area || current.mirrorDetect!==true)) return ended(detectHint);
+    if(quick && (quick!==true || detect || current.mirrorQuick!==true)) return ended(quickHint);
     if(typeof createImageBitmap!=='function') return ended('Update iCUE to enable video playback.');
-    const session=mirror={controller:new AbortController(),channel:current.channel.id,status,frame,ended,remember,detect};
+    const session=mirror={controller:new AbortController(),channel:current.channel.id,status,frame,ended,remember,detect,quick};
     try {
       const id=Array.from(crypto.getRandomValues(new Uint8Array(16)),n=>n.toString(16).padStart(2,'0')).join('');
       session.headers={'X-Voice-Key':key,'X-Mirror-Id':id};
@@ -217,24 +244,26 @@ window.callLink = (() => {
       if(!fresh.connected || fresh.channel?.id!==session.channel) return stopMirror('The active call changed.');
       if(fresh.mirror!==true) return stopMirror(updateHint);
       if(detect && (current?.mirrorDetect!==true || fresh.mirrorDetect!==true)) return stopMirror(detectHint);
+      if(quick && (current?.mirrorQuick!==true || fresh.mirrorQuick!==true)) return stopMirror(quickHint);
+      session.waitForFrame=current?.mirrorQuick===true && fresh.mirrorQuick===true;
       session.supportsBehind=current?.mirrorBehind===true && fresh.mirrorBehind===true;
-      session.supportsAreas=!detect && current?.mirrorArea===true && fresh.mirrorArea===true;
+      session.supportsAreas=quick || (!detect && current?.mirrorArea===true && fresh.mirrorArea===true);
       if(area && (!session.supportsAreas || !validArea(area))) {
         return stopMirror('Saved areas need Discord Voice 0.4.0 or later. Choose a window manually.');
       }
       session.area=area;
-      session.manual=!detect && !area;
+      session.manual=!quick && !detect && !area;
       session.started=true;
       const response=await mirrorFetch(session,'watch',6500,session.supportsAreas?(area || 'new'):'');
       if(mirror!==session) return;
       if(response.status!==200) return await mirrorError(session,response);
       const data=await response.json();
       if(mirror!==session) return;
-      if(data?.status!=='choosing') return stopMirror(updateHint);
-      status(detect || area?'matching':'choosing');
+      if(data?.status!=='choosing' && !(quick && data?.status==='matching')) return stopMirror(updateHint);
+      status(detect || quick || area?'matching':'choosing');
       nextFrame(session);
     } catch {
-      if(mirror===session) stopMirror(detect?'Couldn’t find a playing stream. Check Discord Voice on this PC.':'Couldn’t open the window picker. Check Discord Voice on this PC.');
+      if(mirror===session) stopMirror(detect || quick?'Couldn’t find a playing stream. Check Discord Voice on this PC.':'Couldn’t open the window picker. Check Discord Voice on this PC.');
     }
   }
   function stop() {
@@ -259,8 +288,11 @@ window.callLink = (() => {
   }
   function publish(data) {
     if(mirror && (data.channel?.id!==mirror.channel || data.mirror!==true ||
-        (mirror.detect && data.mirrorDetect!==true))) stopMirror();
-    if(mirror) mirror.stateFailures=0;
+        (mirror.detect && data.mirrorDetect!==true) || (mirror.quick && data.mirrorQuick!==true))) stopMirror();
+    if(mirror) {
+      mirror.stateFailures=0;
+      if(data.mirrorQuick!==true) mirror.waitForFrame=false;
+    }
     const json=JSON.stringify(data);
     if(latest!==json) {latest=json;current=data;onChange(data);}
   }
@@ -276,6 +308,7 @@ window.callLink = (() => {
       data.mirrorArea=data.mirror && (path==='state'?json.mirrorArea===true:current?.mirrorArea===true);
       data.mirrorDetect=data.mirror && (path==='state'?json.mirrorDetect===true:current?.mirrorDetect===true);
       data.mirrorBehind=data.mirror && (path==='state'?json.mirrorBehind===true:current?.mirrorBehind===true);
+      data.mirrorQuick=data.mirror && (path==='state'?json.mirrorQuick===true:current?.mirrorQuick===true);
     }
     return data;
   }

@@ -11,8 +11,8 @@ using System.Windows.Forms;
 
 [assembly:AssemblyTitle("Discord Voice · Stream Mirror")]
 [assembly:AssemblyDescription("Mirror a selected Discord window in your XENEON EDGE widget")]
-[assembly:AssemblyVersion("0.6.0.0")]
-[assembly:AssemblyFileVersion("0.6.0.0")]
+[assembly:AssemblyVersion("0.7.0.0")]
+[assembly:AssemblyFileVersion("0.7.0.0")]
 
 sealed class CropView : Control {
     Bitmap frame;
@@ -100,6 +100,7 @@ sealed class Picker : Form {
     readonly Label headline,hint,caption,note,step;
     readonly TextWriter output;
     readonly AreaRequest areaRequest;
+    readonly bool quickFallback;
     readonly CheckBox remember,park;
     EdgeParking placement;
     Size beforePark;
@@ -127,9 +128,10 @@ sealed class Picker : Form {
     static bool Edge(Screen screen) {
         return (screen.Bounds.Width==2560 && screen.Bounds.Height==720) || (screen.Bounds.Width==720 && screen.Bounds.Height==2560);
     }
-    Picker(TextWriter pipe,AreaRequest request) {
+    Picker(TextWriter pipe,AreaRequest request,bool quick) {
         output=pipe;
         areaRequest=request;
+        quickFallback=quick;
         Screen screen=Screen.PrimaryScreen;
         if(Edge(screen))foreach(var s in Screen.AllScreens)if(!Edge(s)){screen=s;break;}
         var area=screen.WorkingArea;
@@ -207,6 +209,7 @@ sealed class Picker : Form {
         hint.Text="Play the stream in Discord first. You can crop out the chat in the next step.";
         if(areaRequest!=null && areaRequest.RestoreRequested)
             hint.Text="The saved area no longer matches one window. Choose the stream window again.";
+        if(quickFallback)hint.Text="Couldn’t confirm one playing pop-out. Choose a window to preview and crop.";
         caption.Text="Discord desktop windows";
         extra.Text="Refresh";extra.Enabled=true;
         back.Text="Cancel";next.Text="Preview window";
@@ -368,7 +371,7 @@ sealed class Picker : Form {
             }
         }
     }
-    static string Run(TextWriter output,bool areaMode,bool detectMode) {
+    static string Run(TextWriter output,bool areaMode,bool detectMode,bool quick) {
         var input=Console.OpenStandardInput();
         AreaRequest request=areaMode?AreaRequest.Read(input):null;
         if(areaMode && request==null)return "cancelled";
@@ -396,8 +399,17 @@ sealed class Picker : Form {
         string result=TryReuse(request,output,gone);
         if(result!=null)return result;
         if(gone.IsSet)return "cancelled";
+        if(quick) {
+            // Saved crops take precedence. For a new or changed window the
+            // pop-out detector must confirm a single video twice after placement.
+            // No window handle or placement instructions come from the widget.
+            result=Detection.Run(WindowSource.Find(true),output,gone,delegate(WindowSource source){
+                return gone.IsSet?null:ParkSelected(source);
+            });
+            if(result!="notfound" || gone.IsSet)return gone.IsSet?"cancelled":result;
+        }
         if(areaMode)output.WriteLine("PICKING");
-        using(var picker=new Picker(output,request))
+        using(var picker=new Picker(output,request,quick))
         using(var lifetime=new System.Windows.Forms.Timer{Interval=120}) {
             lifetime.Tick+=delegate{if(gone.IsSet){lifetime.Stop();picker.Close();}};
             lifetime.Start();
@@ -409,7 +421,8 @@ sealed class Picker : Form {
     [STAThread]
     static int Main(string[] args) {
         if(args.Length==1 && args[0]=="--self-test")return Test();
-        bool areaMode=args.Length==1 && args[0]=="--area";
+        bool quick=args.Length==1 && args[0]=="--quick";
+        bool areaMode=quick || (args.Length==1 && args[0]=="--area");
         bool detectMode=args.Length==1 && args[0]=="--detect";
         if(args.Length!=0 && !areaMode && !detectMode)return 64;
         string end="failed";
@@ -420,7 +433,7 @@ sealed class Picker : Form {
                     Application.EnableVisualStyles();
                     Application.SetCompatibleTextRenderingDefault(false);
                     Application.SetUnhandledExceptionMode(UnhandledExceptionMode.ThrowException);
-                    end=Run(writer,areaMode,detectMode);
+                    end=Run(writer,areaMode,detectMode,quick);
                 } finally {writer.WriteLine("END "+end);}
             }
             return 0;

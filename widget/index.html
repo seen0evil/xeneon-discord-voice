@@ -44,7 +44,7 @@
       <section id="streams" hidden>
         <div class="sectionHead">
           <h2 id="streamHead">Streams</h2>
-          <button id="areaOptions" aria-label="Saved area options" hidden>Saved area<span data-icon="chevron-right"></span></button>
+          <button id="areaOptions" aria-label="Watch options" hidden><span id="optionsLabel">Options</span><span data-icon="chevron-right"></span></button>
         </div>
         <div class="list" id="streamList"></div>
         <div id="mirrorPlayer" hidden>
@@ -81,6 +81,7 @@
   <dialog id="sheet" aria-labelledby="sheetTitle">
     <div class="sheetHead">
       <h2 id="sheetTitle">Widget settings</h2>
+      <button id="dimVideo" aria-pressed="false" title="Dim the stream on this widget only" hidden>Dim video<span aria-hidden="true"></span></button>
       <button id="close" class="round" data-icon="x" aria-label="Close"></button>
     </div>
     <div id="sheetBody"></div>

@@ -98,6 +98,11 @@ dialog::backdrop{background:#06060ec2;backdrop-filter:blur(6px)}
 .sheetHead{justify-content:space-between;position:sticky;top:0;background:#20202e;padding:2.1rem 0 1.8rem;gap:1rem;z-index:1}
 .sheetHead h2{font:760 2.65rem/1.24 Jakarta,var(--font);letter-spacing:-.08rem}
 .sheetHead .round{background:#30303f}
+#dimVideo{margin-left:auto;gap:1.15rem;min-height:4.6rem;padding:0 1.35rem;border-radius:1.3rem;background:#303042;color:#e2e1f6;font-size:1.6rem;font-weight:620;white-space:nowrap}
+#dimVideo span{display:flex;align-items:center;width:3.8rem;height:2.2rem;padding:0 .3rem;border-radius:2rem;background:#626277}
+#dimVideo span:before{content:"";width:1.6rem;height:1.6rem;border-radius:50%;background:#fff}
+#dimVideo[aria-pressed=true]{background:#37365c;color:#fff}
+#dimVideo[aria-pressed=true] span{background:#7372ff;justify-content:flex-end}
 dialog p,dialog small{color:#c0c0d4;font-size:1.6rem;line-height:1.55;display:block}
 dialog p+p,#help{margin-top:1rem}
 dialog label{font-weight:600;display:block;margin-bottom:1rem}
@@ -245,12 +250,14 @@ dialog ol{padding-left:2.6rem;line-height:1.85}
 .behindHint{display:flex;align-items:center;gap:1rem;margin-top:1.55rem;line-height:1.4;font-size:1.56rem}
 .behindHint svg{color:#bdb9ff;width:2.25rem;height:2.25rem}
 .behindHint strong{color:#e2dfff;font-weight:650}
+.behindHint.quickHint{margin:0 0 1.55rem}
 @media(min-aspect-ratio:8/5){
   #sheet:has(.watchMethods){width:min(96rem,95vw)}
   .watchMethods{grid-template-columns:repeat(2,minmax(0,1fr));gap:1.65rem}
   .watchMethods>section{gap:1.45rem}
   .watchMethods button{font-size:1.65rem}
   .behindHint{margin-top:1.2rem}
+  .behindHint.quickHint{margin-bottom:1.2rem}
 }
 .areaHint strong{color:#d3d1ff;font-weight:650}
 #areaOptions{width:auto;min-height:4.2rem;border-radius:1.2rem;margin-right:0;padding:0 1rem 0 1.25rem;gap:.35rem;background:#323155;color:#d3d0ff;font-size:1.5rem;font-weight:640;white-space:nowrap}
@@ -264,6 +271,7 @@ dialog ol{padding-left:2.6rem;line-height:1.85}
 #mirrorViewport{position:absolute;inset:0;width:100%;height:100%;overflow:hidden;background:radial-gradient(ellipse at top,#383763,#222237);border-radius:1.55rem}
 #mirrorViewport:active{transform:none;filter:none}
 #mirrorCanvas{position:absolute;inset:0;width:100%;height:100%;object-fit:contain;display:none}
+#mirrorCanvas.dimVideo{filter:brightness(.84) contrast(1.08)}
 #mirrorPlayer[data-state=live] #mirrorCanvas{display:block;background:#090910}
 #mirrorPlayer[data-state=searching] #mirrorViewport{background:#222235}
 #mirrorPlayer[data-state=searching] #mirrorMessage{animation:recoverVideo .28s ease-out both}

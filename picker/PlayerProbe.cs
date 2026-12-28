@@ -1,5 +1,5 @@
-// Windows UI Automation geometry only. No pixel, Name, Value, keyboard, mouse,
-// clipboard, window-title or text APIs. A matched UI class is a heuristic.
+// Windows UI Automation geometry only. Detached-player buttons use native
+// equality filters on fixed labels. No names, text, titles or pixels returned.
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
@@ -11,8 +11,8 @@ using System.Windows;
 using System.Windows.Automation;
 using System.Reflection;
 
-[assembly: AssemblyVersion("0.6.0.0")]
-[assembly: AssemblyFileVersion("0.6.0.0")]
+[assembly: AssemblyVersion("0.7.0.0")]
+[assembly: AssemblyFileVersion("0.7.0.0")]
 [assembly: AssemblyTitle("Discord Voice · Stream area detection")]
 
 internal sealed class PlayerLayout {
@@ -105,23 +105,29 @@ internal static class PlayerProbe {
     static readonly Condition VisibleGroups=new AndCondition(
         new PropertyCondition(AutomationElement.ControlTypeProperty,ControlType.Group),
         new PropertyCondition(AutomationElement.IsOffscreenProperty,false));
-    static string Read(IntPtr h,int pid,AutomationElement root) {
+    static string Read(IntPtr h,int pid,AutomationElement root,bool popout) {
         if(!PlayerWindows.RegularWindow(h,pid))return "NONE";
         var w=Area(h);
         if(w.IsEmpty||root==null||root.Current.ProcessId!=pid)return "NONE";
         var layout=new PlayerLayout();
+        var detached=popout?new PlayerPopout():null;
         var cache=new CacheRequest();
         cache.TreeFilter=Automation.RawViewCondition;
         cache.TreeScope=TreeScope.Element;
+        cache.AutomationElementMode=AutomationElementMode.None;
         cache.Add(AutomationElement.ClassNameProperty);
         cache.Add(AutomationElement.BoundingRectangleProperty);
         using(cache.Activate()){
             var all=root.FindAll(TreeScope.Descendants,VisibleGroups);
-            foreach(AutomationElement group in all)layout.Add(group.Cached.ClassName,group.Cached.BoundingRectangle);
+            foreach(AutomationElement group in all){
+                if(popout)detached.Group(group.Cached.ClassName,group.Cached.BoundingRectangle);
+                else layout.Add(group.Cached.ClassName,group.Cached.BoundingRectangle);
+            }
         }
+        string match=popout?detached.Match(root,w):layout.Match(w);
         if(!PlayerWindows.RegularWindow(h,pid)||Area(h)!=w)return "NONE";
         if(diagnose)Console.Write(layout.Summary()+" ");
-        return layout.Match(w);
+        return match;
     }
     static int SelfTest() {
         var window=new Rect(-2048,160,1787,1361);
@@ -164,15 +170,16 @@ internal static class PlayerProbe {
         warm=new Tracking();
         warm.Next("A",0);warm.Next("A",300);
         if(warm.Next("MINIMIZED",900)!="MINIMIZED"||warm.Next("MINIMIZED",120900)!="NONE")return 35;
-        return 0;
+        return PlayerPopout.Test();
     }
     static void Emit(string data) {Console.WriteLine(data); Console.Out.Flush();}
     static void Run(string[] args) {
         bool diagnostic=args.Length==1 && args[0]=="--check";
         diagnose=diagnostic;
-        bool follow=args.Length==2 && args[0]=="--follow";
+        bool popout=args.Length==2 && (args[0]=="--popout"||args[0]=="--follow-popout");
+        bool follow=args.Length==2 && (args[0]=="--follow"||args[0]=="--follow-popout");
         long handle=0;
-        if(!diagnostic && (args.Length!=2 || (!follow && args[0]!="--window") ||
+        if(!diagnostic && (args.Length!=2 || (!follow && !popout && args[0]!="--window") ||
             !Int64.TryParse(args[1],NumberStyles.None,CultureInfo.InvariantCulture,out handle) ||handle<=0)) {Emit("NONE");return;}
         var sources=PlayerWindows.Candidates();
         if(diagnostic) {
@@ -182,6 +189,10 @@ internal static class PlayerProbe {
         var h=new IntPtr(handle);
         int pid;
         if(!sources.TryGetValue(h,out pid)){Emit("NONE");return;}
+        // Require an independent Discord window for selection and again at
+        // follow startup. The main window may later disappear into the tray.
+        // Continue to verify this exact source and its video controls each tick.
+        if(popout&&!PlayerWindows.HasSibling(h,pid)){Emit("NONE");return;}
         if(follow){
             var lifetime=new Thread(delegate(){
                 try {using(var input=Console.OpenStandardInput())while(input.ReadByte()>=0){}}
@@ -202,7 +213,7 @@ internal static class PlayerProbe {
             } else {
                 try {
                     if(root==null)root=AutomationElement.FromHandle(h);
-                    result=Read(h,pid,root);
+                    result=Read(h,pid,root,popout);
                 }catch(ElementNotAvailableException){}catch(COMException){}catch(InvalidOperationException){}
                 if(follow && timer.ElapsedMilliseconds>1250)result="NONE";
                 if(result=="NONE")root=null;

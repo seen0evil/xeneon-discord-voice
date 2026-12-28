@@ -1,70 +1,43 @@
 # Discord Voice for XENEON EDGE
 
-**0.6.0 · Windows x64 · iCUE 5.54 or later**
+**0.7.0 · Windows x64 · iCUE 5.54 or later**  ·  [中文快速上手](QuickStart.zh-CN.md)
 
-[中文快速上手](QuickStart.zh-CN.md)
+## Watch with one tap
 
-**Park behind iCUE** places a Discord pop-out under the widget panel on the EDGE. **Streams** shows video captured directly from that window. You can also keep the video in Discord’s main window and use **Send behind** to put it under your game. Start either mode yourself. Joining a call alone never starts the mirror.
+1. Start watching a stream in Discord Desktop on your PC. Click **Pop Out**, unpin **Stay On Top** and leave the pop-out in a normal window. Keep the main Discord window open for detection. [Discord’s Go Live guide](https://support.discord.com/hc/en-us/articles/360040816151-Go-Live-and-Screen-Share)
+2. Tap **Watch stream** or a stream tile on the EDGE. The companion looks for one detached Discord video, places the pop-out behind iCUE when possible, and shows the video area inside **Streams**. The picker opens if the companion cannot identify a single eligible player.
+3. Tap the video to expand it inside the widget. Tap again to return to the controls. Try minimizing the main Discord window once video is live. Keep the pop-out playing. If Discord freezes it, restore the main window and use **Alt+Tab** to return to your game.
+4. Tap **Stop** or choose **Stop stream preview** in the Windows tray. The app tries to restore the pop-out’s previous size and position. If you moved or resized it yourself, it leaves your change in place. Stop watching in Discord separately.
+
+**Already have a saved crop?** The button says **Watch saved area**. That crop takes priority. If the saved window no longer matches, Watch tries automatic pop-out detection. To switch to automatic detection permanently, choose **Options → Forget area** for this channel.
+
+**Which video will I see?** Open the video you want in Discord first. Any Watch tile starts the same local preview, regardless of the name on the tile. The detector can identify a detached player, including a similarly arranged webcam, but cannot identify the broadcaster or start a stream inside Discord. Joining a call alone never starts capture.
+
+[Watch options](Find-stream.png) · [Video in Streams](Streams.png) · [Saved area](Saved-area.png) · [Restore behind](Restore-behind.png)
 
 ## Update from an earlier version
 
-1. Between calls, exit the old Discord Voice from its tray menu or close the old command window. If the old app starts with Windows, uncheck that option before you exit. Check your mic after switching versions, since Discord may restore earlier audio settings.
-2. Keep the new folder together and open [Discord Voice.exe](Discord%20Voice.exe). It uses your saved application ID and pairing key. Turn on **Start with Windows** again if you want it. No console window is needed.
-3. Click **Open iCUE widget** to import the [new widget](Discord-Voice.icuewidget). Use the updated Discord Voice on your EDGE. If it starts in Demo, tap the gear and choose **View call** or **Pair with PC**. For a pairing request, approve only if the six digits match in both places.
+1. Between calls, uncheck **Start with Windows** in the old app if enabled, then exit Discord Voice from its tray menu. Check your mic after switching versions because Discord may restore earlier audio settings.
+2. Extract the new folder and keep **Companion** beside [Discord Voice.exe](Discord%20Voice.exe). Open the new app. It reuses your application ID and pairing key. Turn **Start with Windows** back on if desired.
+3. Select **Open iCUE widget** to import the [updated widget](Discord-Voice.icuewidget). Update both components to 0.7.0 for one-tap pop-out detection and the faster video path. If the widget opens in Demo, tap the gear and choose **View call** or **Pair with PC**. Approve a pairing request only when the six digits match.
 
-Use version 0.6.0 of both the companion and widget for the new controls. Saved crops from the previous release still work.
+## Video settings and alternatives
 
-## Keep the pop-out behind iCUE
+**Bright documents.** With the preview stopped, tap **Options** beside **Streams** and enable **Dim video**. Close Options and tap Watch. The switch is off by default. It slightly raises contrast and reduces brightness on the preview alone, leaving Discord’s outgoing stream and the rest of the display unchanged. A compact tile shrinks fine text. Tap the video to enlarge it.
 
-1. In Discord Desktop, watch a stream and click **Pop Out**. Turn off the pin (**Stay On Top**) and leave the pop-out in a normal, resizable window. Keep the main window open for the initial selection. [Discord’s Go Live guide](https://support.discord.com/hc/en-us/articles/360040816151-Go-Live-and-Screen-Share)
-2. On the EDGE, tap **Watch stream → Choose window**. If a crop is saved, use **Saved area → Change area**. On your PC, select the **pop-out**. The main Discord window can also be in the list. Check **Park behind iCUE** and click **Park and preview**. Only the selected window moves. The companion places it at 960 × 540 behind the widgets. Keep iCUE in widget mode.
-3. Check the video in the picker. **Back** returns the window if you chose the wrong one. Drag around the video and check **Remember this area** to save the crop and placement together. For this session only, you can leave the crop empty to show the full pop-out. Click **Show in widget**.
-4. Once you see motion in **Streams**, try minimizing **only the main Discord window**. Keep the pop-out open and playing. If Discord hides the pop-out too or pauses background video, restore the main window and switch to your game with **Alt+Tab**.
-5. Tap **Stop** in the widget or choose **Stop stream preview** in the tray. The companion tries to restore the pop-out to its previous size and position. It leaves a window you move or resize yourself alone. If the app crashes or the pop-out is minimized, use **Alt+Tab** to select the pop-out, restore it and use **Windows+Shift+Left/Right** to change monitors.
+**Keep Discord on your main screen.** Focus one large Go Live video in the main call view, then choose **Options → Find playing stream**. The small picture-in-picture view and grids of similar videos do not qualify. Tap **Send behind** to keep Discord behind your game or **Restore behind** to restore a minimized source in the background.
 
-**Next time** open the Discord pop-out as before and tap **Watch saved area**. The saved action only runs when the window identity, size, display scaling and voice channel match, and a second verified Discord window is present. If there is any doubt, the picker opens. The widget cannot start another person’s stream in Discord. It mirrors what you are watching.
+**Choose your own crop.** Use **Options → Choose window** or **Options → Change area**. Select the desired window on the PC. For a pop-out, you can check **Park behind iCUE** and click **Park and preview**. Otherwise click **Preview window**. Drag a rectangle around just the video and select **Show in widget**. Back cancels the preview and tries to return a parked window.
 
-**If parking is unavailable** check that Windows recognizes one extended, landscape XENEON EDGE at 2560 × 720 as a secondary display. Click **Refresh** in the picker after unpinning or restoring the pop-out. A minimized, maximized, owned, pinned or unverified window is ineligible. Leave the box unchecked to capture the pop-out on your main monitor, then tap **Send behind**. A parked window may become visible if you hide iCUE or activate the window.
+**Remember this area.** Check this in the PC picker after drawing a crop to save it, including optional placement. An uncropped full window can be shown once. Saving works with a verified Discord installation. A saved parked window must match the original identity, size and DPI, with a second verified window in the same process. Unchecking the box when replacing a selection clears the previous crop after the first frame. The widget stores up to ten channel IDs with Windows-protected crop records for your account. **Forget this PC** clears them with the pairing.
 
-**What is captured** is the selected window alone, even when other windows cover it. Anything within the crop can appear in the widget, including controls or messages. Stop the mirror before switching to private content. Audio stays in Discord.
+## Reliability and privacy
 
-## Find the video automatically
-
-1. In the main Discord Desktop window, start watching a Go Live stream. Click the video to make it the large, focused player in your call. Leave it open. A tiny floating preview or a grid of several equal videos will not work.
-2. Tap **Watch stream → Find playing stream** on the EDGE. If you have a saved crop, use **Saved area → Find playing stream** beside the Streams heading. The saved crop stays unchanged.
-3. Tap **Send behind** to keep Discord open behind your game. If you accidentally minimize the source, tap **Restore behind** while paused. The companion restores it in the background. A minimized window may stop producing frames.
-4. Tap the video to fill the widget or return to the call controls. **Stop** or **Stop stream preview** in the Windows tray ends the mirror. Stop playback in Discord separately.
-
-[Watch menu](Find-stream.png) · [Sample video in Streams](Streams.png) · [Restore behind](Restore-behind.png)
-
-**How detection works.** The companion looks for matching video, focus and stream-quality controls using Windows accessibility information. It checks that the player is inside the Discord window and waits for matching positions before starting. Windows captures the Discord window locally in memory. The companion sends just the detected rectangle to the widget. Overlays and any other content inside that area can appear on the EDGE. The stream’s audio stays in Discord.
-
-**When detection drops.** The preview clears while the companion checks the same window again. It allows about seven seconds for a temporary layout change or resize and up to two minutes for a minimized source to return. New, consistent readings are required before video resumes. A lasting mismatch, changed title, changed scaling or closed window can end the session. Restore the focused view and tap **Find playing stream** again. If Discord’s layout keeps confusing detection, use a pop-out with **Choose window**.
-
-**What was tested.** An animated test window on this PC produced 32 fresh frames in 32 checks while fully covered, zero while minimized, and 32 after restoration. On the connected EDGE, a separate test verified changing colors from a parked window after minimizing its companion window. Both initial placement and saved replay delivered 15 cropped frames and restored the original position. Widget controls and temporary losses were tested with simulated input. The new version still needs a live Discord playback test with the physical iCUE panel. Discord can pause playback independently of Windows capture.
-
-## Optional manual crop
-
-1. Open your current call on your regular monitor in Discord Desktop. Select the person sharing and start **Watch Stream** in Discord. Set the window to the size you want to keep.
-2. On the EDGE tap **Watch stream** or the tile under **Streams**, then **Choose window**. This works even if Discord does not report a streamer’s name.
-3. On your regular monitor select the Discord window and click **Preview window**. Drag a box around the video, leaving out the channel list and chat. Check **Remember this area** and click **Show in widget**. Wait for the picture to appear. The option only works with a crop smaller than the full window and a recognized Discord installation.
-4. Tap the video to fill the widget. Tap it again to return to the call controls. **Stop** or the tray menu’s **Stop stream preview** ends the mirror and keeps your saved crop. To stop watching or change the stream itself, use Discord.
-
-## Reuse a manual crop
-
-Start the stream in Discord. Check that the video is in the same spot, then tap **Watch saved area** or the stream tile. Tapping a tile mirrors the saved area regardless of whose name is on the tile. To switch streamers, switch the video in Discord.
-
-- After stopping, tap **Saved area** beside **Streams**. Choose **Change area** to replace the crop or **Forget area** to remove it. When replacing a crop, check **Remember this area** again to save the new one. Leaving it unchecked and showing a new picture clears the previous selection for this channel.
-- If the companion cannot identify exactly one matching Discord window, it opens the picker. Changes to the window title, size, display scaling or Discord edition can require a new selection. For best results, keep the Discord window maximized on the same monitor, with the same panels open.
-- This widget remembers up to ten recently used voice channels on this PC. Local storage holds each channel ID and an encrypted record of the crop, dimensions and window identity. Windows protects each record for your user account. The app also checks the pairing and current channel. Saved areas contain no video frames. **Forget this PC** clears the widget’s saved areas along with its pairing.
-
-You can keep iCUE on the entire EDGE. No other window needs to be placed over the widget. Discord handles the original stream and its audio. This version sends a local preview up to 960 × 540 at about 10 frames per second. [Discord’s RPC commands](https://docs.discord.com/developers/topics/rpc#commands-and-events) expose no documented playback URL. Its optional [voice state flag](https://docs.discord.com/developers/resources/voice#voice-state-object) only indicates that someone is streaming.
-
-**What is visible** — Windows captures the selected Discord window for the local preview. Only the area you approve goes to the widget. Anything that later appears inside that rectangle can show up, including messages, notifications and overlays. The crop stays in one place. It cannot recognize when the video ends. Stop the preview before switching views or opening private content. Nothing is recorded to disk by the mirror. Windows may outline the source window during capture.
-
-- Leave the selected window open and playing. Minimizing the selected window pauses the preview. If Discord stops rendering in the background, bring it back into view.
-- Leaving the call, changing voice channels, closing the source window or a significant window title change ends the preview. Resizing ends a manual crop. If polling stops for 10 seconds, the companion ends capture.
-- If the picker shows no windows, restore Discord Desktop and press **Refresh**. On a blank or frozen picture, check that video is playing in the selected area. Stop and reselect the area. Protected content, restricted Windows sessions or GPU limitations can prevent capture. The picker uses [Windows Graphics Capture](https://learn.microsoft.com/en-us/windows/apps/develop/media-authoring-processing/screen-capture) on Windows 10 version 2004 or newer or Windows 11. It needs a D3D11 graphics device.
+- **Frame rate** targets up to 30 FPS at up to 960 × 540. A synthetic moving pattern on an EDGE reached 29.8 distinct frames per second through Windows capture, the local companion and the widget in Chrome. All 15 grayscale patches survived the round trip. Live Discord rendering, system load and iCUE can change the rate. Audio stays in Discord.
+- **Source checks** use Windows accessibility controls and geometry. A separate verified Discord window is required when starting pop-out detection. The companion checks the title bar, one video rectangle and the player buttons, rejects ambiguous candidates, then confirms the crop after placement. A Discord update can change these controls. Manual selection remains available.
+- **Interruptions** clear the preview and trigger a check of the same source. Automatic mode allows around seven seconds for layout changes and up to two minutes for a minimized window. A changed title or scaling, closed window, changed call, or a resize during manual capture can end a session. If the widget stops polling for ten seconds, the companion shuts down capture.
+- **Parking** requires one extended, landscape 2560 × 720 XENEON EDGE as a secondary display. The pop-out is placed at 960 × 540 behind the widgets. If placement is unavailable, Watch may preview the verified pop-out in its current position. A pinned, maximized, minimized or owned window may need to be restored or manually selected. If iCUE hides or you activate the pop-out, the window can become visible. To retrieve a stranded pop-out, select it with **Alt+Tab**, restore it and press **Win+Shift+Left/Right**.
+- **What is visible** includes any controls, messages or notifications inside the displayed rectangle. A saved crop cannot tell when the video ends. Stop the preview before switching to private content. The companion uses [Windows Graphics Capture](https://learn.microsoft.com/en-us/windows/apps/develop/media-authoring-processing/screen-capture) on a single window and stores no recordings. Windows may show a capture border. This requires Windows 10 version 2004 or newer or Windows 11 and a D3D11 graphics device.
 
 ## First-time setup
 

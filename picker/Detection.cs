@@ -7,8 +7,8 @@ using System.IO;
 using System.Linq;
 using System.Threading;
 
-// One explicit --detect launch. No saved areas, foreground changes, UI actions
-// or fallback to a larger rectangle. All geometry is in WGC source pixels.
+// Explicit focused player or quick pop-out detection. All geometry is in WGC
+// source pixels. Each newly positioned player must be validated again.
 sealed class PlayerRegion {
     public readonly Size Frame;
     public readonly Rectangle Crop;
@@ -95,15 +95,24 @@ sealed class ConfirmedFrames {
     sealed class Item {
         public string Jpeg;
         public PlayerRegion Region;
+        public long At;
     }
+    readonly Stopwatch clock=Stopwatch.StartNew();
     readonly Queue<Item> pending=new Queue<Item>();
     public void Store(PlayerRegion tag,string jpeg) {
-        while(pending.Count>=24)pending.Dequeue();
-        pending.Enqueue(new Item{Region=tag,Jpeg=jpeg});
+        Store(tag,jpeg,clock.ElapsedMilliseconds);
+    }
+    internal void Store(PlayerRegion tag,string jpeg,long now) {
+        while(pending.Count>=30)pending.Dequeue();
+        pending.Enqueue(new Item{Region=tag,Jpeg=jpeg,At=now});
     }
     public string Take(PlayerRegion current) {
+        return Take(current,clock.ElapsedMilliseconds);
+    }
+    internal string Take(PlayerRegion current,long now) {
         if(current==null){pending.Clear();return null;}
-        while(pending.Count>0 && pending.Peek().Region.Layout!=current.Layout)pending.Dequeue();
+        while(pending.Count>0 && (pending.Peek().Region.Layout!=current.Layout ||
+              pending.Peek().Region.Segment!=current.Segment || now-pending.Peek().At>850))pending.Dequeue();
         if(pending.Count==0 || pending.Peek().Region.Revision>=current.Revision)return null;
         return pending.Dequeue().Jpeg;
     }
@@ -116,7 +125,7 @@ sealed class ProbeChild : IDisposable {
     readonly ManualResetEvent first=new ManualResetEvent(false);
     public readonly RegionFeed Feed=new RegionFeed();
     int answer=-1;
-    public ProbeChild(WindowSource window,bool followMode) {
+    public ProbeChild(WindowSource window,bool followMode,bool popout=false) {
         follow=followMode;
         string dir=AppDomain.CurrentDomain.BaseDirectory;
 #if MIRROR_TEST
@@ -125,7 +134,8 @@ sealed class ProbeChild : IDisposable {
 #else
         string file=Path.Combine(dir,"PlayerProbe.exe");
 #endif
-        string arg=(follow?"--follow ":"--window ")+window.Handle.ToInt64().ToString(CultureInfo.InvariantCulture);
+        string mode=popout?(follow?"--follow-popout ":"--popout "):(follow?"--follow ":"--window ");
+        string arg=mode+window.Handle.ToInt64().ToString(CultureInfo.InvariantCulture);
         child=Process.Start(new ProcessStartInfo(file,arg) {
             UseShellExecute=false,CreateNoWindow=true,WorkingDirectory=dir,
             RedirectStandardInput=true,RedirectStandardOutput=true
@@ -166,15 +176,17 @@ sealed class ProbeChild : IDisposable {
 }
 
 static class Detection {
-    static WindowSource Choose(WindowSource[] candidates,ManualResetEventSlim gone) {
-        if(candidates.Length==1)return candidates[0];
+    static WindowSource Choose(WindowSource[] candidates,ManualResetEventSlim gone,bool popout) {
+        // Quick mode verifies even a lone non-minimized candidate before any
+        // positioning. A recognizable window style or title alone is insufficient.
+        if(!popout && candidates.Length==1)return candidates[0];
         if(candidates.Length==0 || candidates.Length>8)return null;
         var scans=new List<ProbeChild>();
         var clock=Stopwatch.StartNew();
         try {
             foreach(var source in candidates) {
                 if(gone.IsSet)return null;
-                scans.Add(new ProbeChild(source,false));
+                scans.Add(new ProbeChild(source,false,popout));
             }
             WindowSource selected=null;
             for(int i=0;i<scans.Count;i++) {
@@ -185,13 +197,17 @@ static class Detection {
             return selected;
         } finally {foreach(var scan in scans)scan.Dispose();}
     }
-    public static string Run(IEnumerable<WindowSource> windows,TextWriter output,ManualResetEventSlim gone) {
+    public static string Run(IEnumerable<WindowSource> windows,TextWriter output,ManualResetEventSlim gone,
+                             Func<WindowSource,IDisposable> park=null) {
+        bool popout=park!=null;
+        bool published=false;
         try {
             var possible=windows.Where(w=>w.Fingerprint!=null && !w.Minimized && w.WindowDpi>0).ToArray();
-            var source=Choose(possible,gone);
+            var source=Choose(possible,gone,popout);
             if(gone.IsSet)return "cancelled";
             if(source==null || source.Minimized)return "notfound";
-            using(var probe=new ProbeChild(source,true))
+            using(var placement=popout?park(source):null)
+            using(var probe=new ProbeChild(source,true,popout))
             using(var finished=new ManualResetEventSlim()) {
                 int result=probe.Wait(gone,5000);
                 if(gone.IsSet)return "cancelled";
@@ -202,9 +218,10 @@ static class Detection {
                 if(WaitHandle.WaitAny(new[]{finished.WaitHandle,gone.WaitHandle})==1) {
                     session.Stop();finished.Wait();
                 }
-                return gone.IsSet?"cancelled":session.Sent?reason:"notfound";
+                published=session.Sent;
+                return gone.IsSet?"cancelled":published && reason!="notfound"?reason:published?"changed":"notfound";
             }
-        } catch(Exception){return gone.IsSet?"cancelled":"notfound";}
+        } catch(Exception){return gone.IsSet?"cancelled":published?"changed":"notfound";}
     }
     public static int Test() {
         Size size;Rectangle crop;
@@ -245,6 +262,13 @@ static class Detection {
         }
         feed=new RegionFeed();feed.Accept(a,0);
         if(feed.Read(2200)!=null || feed.Accept(a,7100))return 77;
+        feed=new RegionFeed();feed.Accept(a,0);
+        queue=new ConfirmedFrames();
+        var tag=feed.Read(1);
+        for(int i=0;i<33;i++)queue.Store(tag,i.ToString(),i*10);
+        feed.Accept(a,350);
+        if(queue.Take(feed.Read(350),350)!="3" || queue.Take(feed.Read(900),900)!="5" ||
+           queue.Take(feed.Read(1200),1200)!=null)return 78;
         return 0;
     }
 }

@@ -101,7 +101,7 @@ function launch(filename, args) {
 // Return only the fields the voice panel needs. Nothing else from RPC is exposed.
 function snapshot({ channel, mute, deaf }) {
   return {
-    connected: true, mirror: true, mirrorArea: true, mirrorDetect: true, mirrorBehind: true,
+    connected: true, mirror: true, mirrorArea: true, mirrorDetect: true, mirrorBehind: true, mirrorQuick: true,
     mute: Boolean(mute), deaf: Boolean(deaf),
     channel: !channel ? null : {
       id: String(channel.id), name: String(channel.name), guildId: channel.guildId ? String(channel.guildId) : null,
@@ -181,7 +181,7 @@ function createBridge({ key, clientId, connect, runHelper = launch, openMirror, 
     res.setHeader('Access-Control-Expose-Headers', 'X-Mirror-State, X-Mirror-Area');
     if (req.method === 'OPTIONS') {
       res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
-      res.setHeader('Access-Control-Allow-Headers', 'X-Voice-Key, X-Voice-Request, X-Mirror-Id, X-Mirror-Area, X-Mirror-Mode, Content-Type');
+      res.setHeader('Access-Control-Allow-Headers', 'X-Voice-Key, X-Voice-Request, X-Mirror-Id, X-Mirror-Area, X-Mirror-Mode, X-Mirror-Wait, Content-Type');
       res.setHeader('Access-Control-Allow-Private-Network', 'true');
       res.setHeader('Access-Control-Max-Age', '600');
       return reply(204);
