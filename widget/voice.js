@@ -80,6 +80,8 @@
   // iCUE routes the entire interactive slot to the widget. Keep native vertical
   // scrolling, and translate one deliberate background drag on release only.
   const panel=$('panel');
+  const appearance=window.createAppearance({read,save,close,notify});
+  const feed=window.createVoiceFeed({link,read,save,dialog,close,notify,make,icon,avatar,validId});
   const onDevice=()=>typeof iCUE!=='undefined' && iCUE?.isPreview===false;
   const swipesEnabled=()=>onDevice() && mode==='call' && call?.pageSwipes===true && activeScope===key();
   const allowSwipe=()=>swipesEnabled() && !$('sheet').open && !player.classList.contains('expanded');
@@ -197,7 +199,7 @@
     cancelSwipe();
     link.stop();call=null;localKey='';
     stopNetwork();
-    if($('sheet').open) $('sheet').close();
+    if($('sheet').open) close();
     $('notice').hidden=true;
     earliest=0; status=''; lastUpdate=0;
     source=next==='live' ? parseSource(input) : null;
@@ -212,6 +214,7 @@
     if(source) refresh();
     if(mode==='call') {
       localKey=input;
+      feed.connect();
       link.start(input, data=>{
         const previous=server?.rooms[0]?.id;
         call=data;
@@ -284,8 +287,7 @@
     list.scrollTop=scroll;
     $('refresh').hidden=demo();
   }
-  function person(user) {
-    const item=make('div','person');
+  function avatar(user) {
     const pic=make('div','avatar');
     if(user.portrait!=null) pic.innerHTML=window.pixelPortrait(user.portrait);
     else {
@@ -296,6 +298,10 @@
         img.onerror=()=>img.remove();img.src=user.avatar;pic.append(img);
       }
     }
+    return pic;
+  }
+  function person(user) {
+    const item=make('div','person'), pic=avatar(user);
     const label=make('span','truncate',user.name);
     label.title=user.name;
     item.append(pic,label);
@@ -335,7 +341,11 @@
       player.onclick=()=>toggleDemo(3);
       list.append(player);
     } else if(current.users.length) {
-      current.users.forEach(u=>list.append(person(u)));
+      for(const user of current.users) {
+        const row=person(user);
+        if(mode==='call' && !user.self && validId(user.id)) row.lastElementChild.append(feed.star(user));
+        list.append(row);
+      }
     } else {
       const quiet=make('div','quiet'); quiet.innerHTML=icon('volume-2');
       quiet.append(make('span','',demo()?'Nobody here yet':'No members listed'));
@@ -414,8 +424,12 @@
     updateBehind();
     if(result) notify(result,Math.min(5800,Math.max(2200,result.length*65)));
   };
-  function expandMirror(expanded) {
+  let pendingVideoTap=null;
+  function expandMirror(expanded,immersive=false) {
+    clearTimeout(pendingVideoTap);
+    pendingVideoTap=null;
     player.classList.toggle('expanded',expanded);
+    player.classList.toggle('immersive',expanded && immersive);
     for(const el of document.querySelectorAll('.banner,.members,#controls')) el.inert=expanded;
     const label=expanded?'Return to call':'Expand stream';
     for(const el of [$('mirrorViewport'),$('mirrorExpand')]) {
@@ -424,6 +438,7 @@
     }
     $('mirrorExpand').title=label;
     $('mirrorExpand').innerHTML=icon(expanded?'arrow-left':'maximize-2');
+    if(immersive)$('mirrorViewport').setAttribute('aria-label','Show playback controls');
   }
   function mirrorStatus(state) {
     if(player.dataset.state===state) {
@@ -433,6 +448,7 @@
     clearTimeout(recoveryHint);
     player.dataset.state=state;
     const live=state==='live', paused=state==='paused', searching=state==='searching';
+    if(!live && player.classList.contains('immersive'))expandMirror(true);
     $('mirrorMessage').hidden=live;
     $('mirrorFlag').textContent=live?'Live':paused?'Paused':searching?'Reconnecting':'Streams';
     $('streamHead').textContent='Streams';
@@ -584,7 +600,16 @@
       if(scope===key() && channel===call?.channel?.id) beginMirror();
     };
   };
-  $('mirrorViewport').onclick=$('mirrorExpand').onclick=()=>expandMirror(!player.classList.contains('expanded'));
+  $('mirrorExpand').onclick=()=>expandMirror(!player.classList.contains('expanded'));
+  $('mirrorViewport').onclick=e=>{
+    const expanded=player.classList.contains('expanded');
+    const immersive=player.classList.contains('immersive');
+    // A touch screen need not emit dblclick. Hold the first tap briefly so
+    // the video doesn't jump underneath the second tap, especially on XL.
+    if(!e.detail || player.dataset.state!=='live')return expandMirror(immersive || !expanded);
+    if(pendingVideoTap!==null)return expandMirror(!immersive,!immersive);
+    pendingVideoTap=setTimeout(()=>expandMirror(immersive || !expanded),290);
+  };
   $('mirrorStop').onclick=()=>link.stopMirror();
   document.addEventListener('keydown',e=>{
     if(e.key==='Escape' && player.classList.contains('expanded')) {
@@ -622,7 +647,8 @@
     drawHeader();
     drawTiles();
     const empty=!server?.rooms.length;
-    $('empty').hidden=!empty || !$('tiles').hidden;
+    const showingFeed=feed.render(mode==='call'?call:null);
+    $('empty').hidden=showingFeed || !empty || !$('tiles').hidden;
     document.querySelector('.workspace').classList.toggle('current',focused() && !empty);
     document.querySelector('.rooms').hidden=empty || focused();
     document.querySelector('.members').hidden=empty;
@@ -630,9 +656,10 @@
     if(empty) {
       $('roster').replaceChildren();$('streamList').replaceChildren();$('channels').replaceChildren();
       if(mode==='call') {
+        if(showingFeed) {drawControls();return;}
         $('openSaved').hidden=true;
-        $('emptyTitle').textContent=call?.connected?'Join a voice channel':call?'Waiting for Discord':'Connecting to the companion';
-        $('emptyBody').textContent=call?.connected?'Join a call in Discord Desktop. This panel will follow you automatically.':call?.message ? call.message+' Check your mic in Discord after a disconnect.' : 'Checking the local pairing key…';
+        $('emptyTitle').textContent=call?'Waiting for Discord':'Connecting to the companion';
+        $('emptyBody').textContent=call?.message ? call.message+' Check your mic in Discord after a disconnect.' : 'Checking the local pairing key…';
         $('fix').textContent='Settings';
         drawControls();return;
       }
@@ -735,12 +762,14 @@
     if(!demo() && deck.tap(i)) notify('Key '+(i+1)+' sent to Stream Deck');
     else notify('Key unavailable. Check your Stream Deck connection.');
   }
-  function close(){ link.cancelPair();$('sheet').close(); }
+  function close(){ appearance.cancel();link.cancelPair();$('sheet').close(); }
   function dialog(title,kind) {
     cancelSwipe();
+    appearance.cancel();
     link.cancelPair();
     $('notice').hidden=true;
     $('sheetTitle').textContent=title;
+    $('appearanceSettings').hidden=kind!=='settings';
     $('dimVideo').hidden=kind!=='watch' || !call?.mirror;
     modalKind=kind;
     $('sheetBody').replaceChildren();
@@ -877,6 +906,7 @@
     $('pluginLink').onclick=()=>openExternal('https://marketplace.elgato.com/product/discord-e3559f36-d31d-4529-ab1f-739955e2ac7a');
   }
   $('settings').onclick=$('mode').onclick=showSettings;
+  $('appearanceSettings').onclick=()=>appearance.open(dialog('Background','appearance'));
   $('viewToggle').onclick=()=>{
     if(!demo()) return;
     focusDemo=!focusDemo;sim.watch=false;
@@ -889,8 +919,8 @@
   $('refresh').onclick=refresh;
   $('jump').onclick=()=>{ if(source && validId(selected)) openExternal('https://discord.com/channels/'+source.guild+'/'+selected); };
   $('close').onclick=close;
-  $('sheet').addEventListener('cancel',()=>link.cancelPair());
-  $('sheet').addEventListener('close',()=>{if(!$('sheet').open) link.cancelPair();});
+  $('sheet').addEventListener('cancel',()=>{appearance.cancel();link.cancelPair();});
+  $('sheet').addEventListener('close',()=>{if(!$('sheet').open){appearance.cancel();link.cancelPair();}});
   $('sheet').addEventListener('click',e=>{
     if(e.target===$('sheet')) {
       const r=e.target.getBoundingClientRect();
@@ -913,6 +943,8 @@
     const newDevice=typeof virtualDeviceId==='string'?virtualDeviceId:'';
     const expanded=deck.getState().tiles;
     const scope=key();
+    // A new image must not reset pairing, voice, or a running stream preview.
+    appearance.sync(scope,typeof backgroundImage==='undefined'?null:backgroundImage);
     // iCUE can switch from the editor to the device without changing a setting.
     if(initialized && scope===activeScope && newKey===nativeKey && newValue===lastNative && lastDevice===newDevice && lastTiles===expanded) return syncSwipes();
     const previouslyNative=scope===activeScope && !!lastNative;

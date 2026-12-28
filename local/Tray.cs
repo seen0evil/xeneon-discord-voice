@@ -17,8 +17,8 @@ using System.Reflection;
 
 [assembly: AssemblyTitle("Discord Voice for XENEON EDGE")]
 [assembly: AssemblyDescription("Personal call companion")]
-[assembly: AssemblyVersion("0.7.4.0")]
-[assembly: AssemblyFileVersion("0.7.4.0")]
+[assembly: AssemblyVersion("0.8.0.0")]
+[assembly: AssemblyFileVersion("0.8.0.0")]
 
 sealed class Setup {
     public string clientId {get;set;}
@@ -447,7 +447,7 @@ sealed class VoiceTray : Form {
         if(page!="home")return;
         statusTitle.Text=phase=="connected"?"Connected to Discord":phase=="waiting"?"Waiting for Discord":phase=="connecting"?"Connecting to Discord":phase=="busy"?"Companion already running":"Connection needs attention";
         statusTitle.ForeColor=phase=="connected"?Mint:phase=="waiting"||phase=="connecting"?Bright:Warn;
-        statusBody.Text=phase=="connected"?"Join a voice channel in Discord. You can close this window and the companion will stay in the system tray.":detail;
+        statusBody.Text=phase=="connected"?"On the EDGE, choose servers to see who’s in voice. The widget follows your call when you join. You can close this window.":detail;
         pairingHint.Text=saved!=null && saved.paired?"Widget paired. Use the gear on another widget to pair it with this PC.":saved!=null && saved.legacy?"Your saved setup is in use. Keep the existing widget if it’s already paired, or import the update to use Pair with PC.":"Import the widget in iCUE once. On the EDGE, tap the gear, then Pair with PC. Confirm the matching code here.";
     }
     void ResetPair() {

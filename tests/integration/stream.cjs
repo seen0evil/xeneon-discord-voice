@@ -231,6 +231,14 @@ async function run(preview=path.join(root,'dist/Discord-Voice-Preview.html'), be
     send(art);await live();
     await el('#mirrorExpand').click();await el('#mirrorPlayer.expanded').waitFor();
     await canvas.click();await el('#mirrorPlayer.expanded').waitFor({state:'hidden'});
+    await canvas.dblclick();
+    await el('#mirrorPlayer.expanded.immersive').waitFor();
+    assert.ok(!await el('#mirrorTools').isVisible());
+    await canvas.click();
+    await el('#mirrorTools').waitFor();
+    await el('#mirrorPlayer.expanded:not(.immersive)').waitFor();
+    await p.keyboard.press('Escape');
+    await el('#mirrorPlayer.expanded').waitFor({state:'hidden'});
     const tick=setInterval(()=>send(art),145);
     try {
       await checkLayouts(p, player, container=>{
@@ -309,7 +317,8 @@ async function run(preview=path.join(root,'dist/Discord-Voice-Preview.html'), be
     assert.ok(heldFrames>20);
     assert.ok(guardHeaders.every(([url,verb])=>url==='/watch' && verb==='POST'));
     fixture.channel=null;publish(fixture);
-    await f.getByText('Join a voice channel',{exact:true}).waitFor();
+    await el('#voiceFeed').waitFor();
+    await f.getByText('In voice now',{exact:true}).first().waitFor();
     assert.equal(await el('#controls button:disabled').count(),4);
     assert.deepEqual(errors,[]);
     console.log('PASS preview, pairing, audio, share, detected / manual / saved video, send and restore behind, loss, recovery after missed detection and malformed frames, pause, expand, 8 sizes, channel switch and disconnect');

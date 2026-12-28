@@ -72,6 +72,13 @@ function mock(t, opts = {}) {
         case 'AUTHORIZE': result={code:'PRIVATE-auth'}; break;
         case 'AUTHENTICATE': result={user:{id:me},scopes:['rpc','identify']}; break;
         case 'GET_SELECTED_VOICE_CHANNEL': result=data.channel; break;
+        case 'GET_GUILDS': result={guilds:data.guilds}; break;
+        case 'GET_CHANNELS': result={channels:data.channels[args.guild_id]}; break;
+        case 'GET_CHANNEL': result=data.rooms[args.channel_id]; break;
+        case 'SELECT_VOICE_CHANNEL':
+          data.channel = args.channel_id ? data.rooms[args.channel_id] : null;
+          result = data.channel;
+          break;
         case 'GET_VOICE_SETTINGS': result=data.audio; break;
         case 'SET_VOICE_SETTINGS': Object.assign(data.audio,args); result=opts.shortReply ? {} : data.audio; break;
         case 'SUBSCRIBE': case 'UNSUBSCRIBE': result={evt:req.evt}; break;
@@ -105,12 +112,200 @@ test('Discord IPC frame boundaries, ping, PKCE exchange and strictly projected s
   assert.equal(createHash('sha256').update(body.get('code_verifier')).digest('base64url'),auth.code_challenge);
   assert.deepEqual(m.calls('AUTHENTICATE')[0].args,{access_token:'PRIVATE-access'});
   assert.deepEqual(m.last(),{mute:true,deaf:false,channel:{id:room,name:'Night call',guildId:guild,users:[
-    {name:'Local',self:true,mute:true,deaf:false,speaking:false,stream:false,avatar:'https://cdn.discordapp.com/avatars/'+me+'/'+'c'.repeat(32)+'.png?size=64'},
-    {name:'Nico',self:false,mute:false,deaf:true,speaking:false,stream:true,avatar:null}
+    {id:me,name:'Local',self:true,mute:true,deaf:false,speaking:false,stream:false,streamKnown:false,avatar:'https://cdn.discordapp.com/avatars/'+me+'/'+'c'.repeat(32)+'.png?size=64'},
+    {id:friend,name:'Nico',self:false,mute:false,deaf:true,speaking:false,stream:true,streamKnown:true,avatar:null}
   ]}});
   assert.equal(m.calls('SUBSCRIBE').length,7);
   assert.doesNotMatch(JSON.stringify(m.output),/PRIVATE/);
   assert.equal(m.calls('SET_VOICE_SETTINGS').length,0);
+});
+
+const second = '666666666666666666', other = '777777777777777777', empty = '888888888888888888';
+async function idle(t, opts = {}) {
+  const m = mock(t,opts);
+  t.mock.timers.enable({apis:['Date','setTimeout','setInterval'], now:1000000});
+  Object.assign(m.data,{
+    channel:null,
+    guilds:[{id:guild,name:'Games',icon:'PRIVATE'},{id:second,name:'Other'},{id:'bad'}],
+    channels:{
+      [guild]:[{id:room,type:2,name:'Night call'},{id:room,type:2,name:'Night call'},
+        {id:empty,type:2,name:'No one'},{id:friend,type:0},{id:me,type:13},{id:'broken',type:2}],
+      [second]:[{id:other,type:2,name:'Lounge'}]
+    },
+    rooms:{
+      [room]:{...sample(),type:2},
+      [empty]:{id:empty,guild_id:guild,type:2,voice_states:[]},
+      [other]:{id:other,guild_id:second,type:2,voice_states:[{user:{id:second,username:'Maya'}}]}
+    }
+  });
+  const session = await m.start(); t.after(session.close);
+  async function tick(ms=250) {
+    t.mock.timers.tick(ms);
+    await new Promise(resolve=>setImmediate(resolve));
+  }
+  async function load(ids=[guild]) {
+    const first = session.feed(ids);
+    assert.equal(first.status,'loading');
+    await tick(0);
+    for(let i=0;i<8 && session.feed(ids).status==='loading';i++) await tick();
+    return session.feed(ids);
+  }
+  return {...m,session,tick,load};
+}
+
+test('idle directory and voice rosters are demand-driven, shared across widgets and strictly projected',async t=>{
+  const m=await idle(t), {session}=m;
+  assert.equal(m.calls('GET_GUILDS').length,0);
+  assert.deepEqual(session.feed(['bad']),{status:'unavailable',guilds:[],rooms:[]});
+  assert.equal(session.feed(Array(9).fill(guild)).status,'unavailable');
+  const list=await m.load([]);
+  assert.deepEqual(list,{status:'ready',guilds:[{id:guild,name:'Games'},{id:second,name:'Other'}],rooms:[]});
+  assert.equal(m.calls('GET_CHANNELS').length,0);
+  assert.equal(session.feed([clientId]).status,'unavailable');
+  for(let i=0;i<100;i++) {
+    session.feed([guild,guild]);
+    session.feed([second]);
+  }
+  assert.equal(m.calls('GET_GUILDS').length,1);
+  assert.equal(m.calls('GET_CHANNELS').length,0);
+  for(let i=0;i<5;i++) await m.tick();
+  assert.deepEqual(m.calls('GET_CHANNELS').map(r=>r.args),[{guild_id:guild},{guild_id:second}]);
+  assert.deepEqual(m.calls('GET_CHANNEL').map(r=>r.args),[{channel_id:room},{channel_id:other},{channel_id:empty}]);
+  assert.deepEqual(session.feed([guild]),{status:'ready',guilds:list.guilds,rooms:[
+    {id:room,guildId:guild,name:'Night call',users:[{id:friend,name:'Nico',avatar:null,stream:true}]}
+  ]});
+  assert.deepEqual(session.feed([second]).rooms.map(r=>r.id),[other]);
+  assert.deepEqual(session.feed([]).rooms,[]);
+  assert.deepEqual(m.errors,[]);
+  await m.tick(16000);
+  assert.equal(m.calls('GET_CHANNEL').length,3);
+  assert.equal(m.calls('SELECT_VOICE_CHANNEL').length,0);
+});
+
+test('feed denial is nonfatal and distinct from an empty roster or an incomplete view',async t=>{
+  for(const cmd of ['GET_GUILDS','GET_CHANNELS','GET_CHANNEL']){
+    await t.test(cmd,async tt=>{
+      const m=await idle(tt,{deny:cmd});
+      const result=await m.load();
+      assert.equal(result.status,'unavailable');
+      assert.deepEqual(result.rooms,[]);
+      assert.deepEqual(m.errors,[]);
+      const requests=m.calls(cmd).length;
+      await m.tick(1000);
+      assert.equal(m.session.feed([guild]).status,'unavailable');
+      assert.equal(m.calls(cmd).length,requests);
+      assert.equal(m.s.destroyed,undefined);
+    });
+  }
+  const m=await idle(t);
+  m.data.rooms[room].guild_id=second;
+  const partial=await m.load();
+  assert.equal(partial.status,'partial');
+  assert.deepEqual(partial.rooms,[]);
+  await assert.rejects(m.session.join(room),/changed/);
+  assert.equal(m.calls('SELECT_VOICE_CHANNEL').length,0);
+});
+
+test('voice selection is explicit, offered-only and synchronized, without force or automatic retries',async t=>{
+  const m=await idle(t), {session}=m;
+  await assert.rejects(session.join(room),/changed/);
+  assert.equal((await m.load()).rooms.length,1);
+  await assert.rejects(session.join(empty),/changed/);
+  await assert.rejects(session.join(other),/changed/);
+  await assert.rejects(session.leave(room),/changed/);
+  await session.join(room);
+  assert.equal(m.last().channel.id,room);
+  assert.equal(session.feed([guild]).status,'unavailable');
+  await assert.rejects(session.join(room),/changed/);
+  await assert.rejects(session.leave(other),/changed/);
+  await session.leave(room);
+  assert.equal(m.last().channel,null);
+  await assert.rejects(session.join(room),/changed/);
+  assert.deepEqual(m.calls('SELECT_VOICE_CHANNEL').map(r=>r.args),[{channel_id:room},{channel_id:null}]);
+  assert.deepEqual(m.errors,[]);
+});
+
+test('manual Discord changes, stale offers and selection errors never force a switch',async t=>{
+  await t.test('manual change before the tap',async tt=>{
+    const m=await idle(tt);
+    await m.load();
+    m.data.channel=m.data.rooms[other];
+    await assert.rejects(m.session.join(room),/changed/);
+    assert.equal(m.last().channel.id,other);
+    m.data.channel=m.data.rooms[room];
+    await assert.rejects(m.session.leave(other),/changed/);
+    assert.equal(m.calls('SELECT_VOICE_CHANNEL').length,0);
+  });
+  await t.test('stale room',async tt=>{
+    const m=await idle(tt);
+    await m.load();
+    await m.tick(46000);
+    await assert.rejects(m.session.join(room),/changed/);
+    assert.equal(m.calls('SELECT_VOICE_CHANNEL').length,0);
+  });
+  await t.test('denied',async tt=>{
+    const m=await idle(tt,{deny:'SELECT_VOICE_CHANNEL'});
+    await m.load();
+    await assert.rejects(m.session.join(room),e=>e.safe && !e.message.includes('PRIVATE'));
+    await m.tick(15000);
+    assert.equal(m.calls('SELECT_VOICE_CHANNEL').length,1);
+    assert.deepEqual(m.errors,[]);
+  });
+});
+
+test('an incoming call cancels pending idle discovery, and close stops work',async t=>{
+  const m=await idle(t);
+  m.session.feed([guild]);
+  await m.tick(0);
+  await m.tick();
+  assert.equal(m.calls('GET_CHANNELS').length,1);
+  m.data.channel=sample();
+  m.event('VOICE_CHANNEL_SELECT',{channel_id:room});
+  assert.equal(m.session.feed([guild]).status,'unavailable');
+  await m.tick();
+  assert.equal(m.last().channel.id,room);
+  assert.equal(m.calls('GET_CHANNEL').length,0);
+  m.data.channel=null;
+  m.event('VOICE_CHANNEL_SELECT',{channel_id:null});
+  await m.tick();
+  assert.equal(m.session.feed([guild]).status,'loading');
+  m.session.close();
+  await m.tick(5000);
+  assert.equal(m.session.feed([guild]).status,'unavailable');
+  assert.equal(m.calls('GET_CHANNELS').length,1);
+  assert.deepEqual(m.errors,[]);
+});
+
+test('a fresh empty roster removes a previously occupied room and revokes the Join offer',async t=>{
+  const m=await idle(t);
+  assert.equal((await m.load()).rooms.length,1);
+  m.data.rooms[room].voice_states=[];
+  for(let i=0;i<22;i++) {
+    m.session.feed([guild]);
+    await m.tick(800);
+  }
+  assert.deepEqual(m.session.feed([guild]).rooms,[]);
+  assert.equal(m.session.feed([guild]).status,'ready');
+  assert.equal(m.calls('GET_GUILDS').length,1);
+  assert.equal(m.calls('GET_CHANNELS').length,1);
+  assert.equal(m.calls('GET_CHANNEL').length,4);
+  await assert.rejects(m.session.join(room),/changed/);
+  assert.equal(m.calls('SELECT_VOICE_CHANNEL').length,0);
+});
+
+test('an explicit stream end is distinguishable from a missing Discord field',async t=>{
+  const m=mock(t);
+  t.mock.timers.enable({apis:['setTimeout']});
+  const session=await m.start(); t.after(session.close);
+  for(const flag of [false,undefined,true]) {
+    m.data.channel.voice_states[1].voice_state.self_stream=flag;
+    m.event('VOICE_STATE_UPDATE',{user:{id:friend}});
+    t.mock.timers.tick(160);
+    await new Promise(resolve=>setImmediate(resolve));
+    const user=m.last().channel.users[1];
+    assert.equal(user.streamKnown,flag!==undefined);
+    assert.equal(user.stream,flag===true);
+  }
 });
 
 test('speaking, roster changes, channel switches, disconnect and no-call state',async t=>{

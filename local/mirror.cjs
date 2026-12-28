@@ -21,6 +21,7 @@ const reasons = new Map([
   ['timeout','Preview stopped after inactivity.'],
   ['changed','Discord changed views. Choose the video area again.'],
   ['left','You left that call.'],
+  ['ended','The Discord stream ended.'],
   ['stopped','Preview stopped.'],
   ['missing','Check the StreamMirror.exe and StreamCapture.dll files.']
 ]);
@@ -34,7 +35,22 @@ const matches = (id, entry) => !!entry && timingSafeEqual(Buffer.from(id,'hex'),
 // One owner, one source and at most one undelivered frame. Early picker
 // previews never enter this process. A newly approved window gets a new ID.
 function createMirror({key, time, emit, openMirror = launchMirror}) {
-  let active = null, last = null;
+  let active = null, last = null, remote = [];
+  // The pop-out doesn't identify its broadcaster. Only arm after a live
+  // frame and a positive stream signal. Wait for the last remote stream
+  // to end; an omitted flag for a still-present broadcaster is inconclusive.
+  function checkStreams(m) {
+    if (!m.delivered) return;
+    const live = remote.filter(u => u.stream);
+    if (live.length) m.broadcasters = new Set(live.map(u => u.id));
+    if (!m.broadcasters) return;
+    if (live.length || remote.some(u => m.broadcasters.has(u.id) && u.streamKnown === false)) {
+      time.cancel(m.endCheck);
+      m.endCheck = null;
+    } else if (m.endCheck == null) {
+      m.endCheck = time.after(() => end(m,'ended'), 8000);
+    }
+  }
   function settle(m, ok) {
     const pending=m.command;
     if(!pending)return;
@@ -69,6 +85,7 @@ function createMirror({key, time, emit, openMirror = launchMirror}) {
     m.pending = '';
     time.cancel(m.idle);
     time.cancel(m.deadline);
+    time.cancel(m.endCheck);
     // A manual selection can own a parked pop-out. Closing its command pipe
     // tells the picker to return that window. Invalidate the stream immediately
     // above and allow bounded time for the native finally block to run.
@@ -203,7 +220,10 @@ function createMirror({key, time, emit, openMirror = launchMirror}) {
     if (!m.frame) return reply(204);
     const frame = m.frame;
     m.frame = null;
-    m.delivered = true;
+    if (!m.delivered) {
+      m.delivered = true;
+      checkStreams(m);
+    }
     if (m.approval) {
       res.setHeader('X-Mirror-Area',m.approval);
       m.approval = null;
@@ -213,7 +233,11 @@ function createMirror({key, time, emit, openMirror = launchMirror}) {
   }
   return {
     request,
-    sync(channelId) { if (active && channelId !== active.channelId) end(active,'left'); },
+    sync(channelId, users) {
+      remote = Array.isArray(users) ? users.filter(u => !u.self).map(({id,stream,streamKnown}) => ({id,stream,streamKnown})) : [];
+      if (active && channelId !== active.channelId) end(active,'left');
+      else if (active) checkStreams(active);
+    },
     stop() { end(active,'stopped'); }
   };
 }

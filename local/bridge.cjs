@@ -142,6 +142,43 @@ function launch(filename, args) {
   });
 }
 
+// Keep server choices on the individual widget. Never put server or channel
+// IDs in a URL, and never interpret a missing selection as "all servers".
+function selectedServers(value) {
+  if (value === 'none') return [];
+  if (typeof value !== 'string') return null;
+  const ids = value.split(',');
+  return ids.length <= 8 && ids.every(id => ID.test(id)) && new Set(ids).size === ids.length ? ids : null;
+}
+
+function activity(session, ids) {
+  const unavailable = { status:'unavailable', guilds:[], rooms:[] };
+  try {
+    const feed = session.feed(ids);
+    if (!['loading','ready','partial','unavailable'].includes(feed?.status) ||
+        !Array.isArray(feed.guilds) || !Array.isArray(feed.rooms)) return unavailable;
+    const validId = id => typeof id === 'string' && ID.test(id);
+    const label = (s, fallback) => typeof s === 'string' && s.trim() ? s.slice(0,128) : fallback;
+    const guilds = feed.guilds.slice(0,200).filter(g => validId(g?.id))
+      .map(g => ({ id:g.id, name:label(g.name,'Server') }));
+    const selected = new Set(guilds.filter(g => ids.includes(g.id)).map(g => g.id));
+    const rooms = [];
+    if (feed.status !== 'unavailable') for (const room of feed.rooms.slice(0,100)) {
+      if (!validId(room?.id) || !selected.has(room.guildId) || !Array.isArray(room.users)) continue;
+      const users = room.users.slice(0,100).filter(u => validId(u?.id)).map(u => ({
+        id:u.id, name:label(u.name,'Member'), stream:u.stream === true,
+        avatar:typeof u.avatar === 'string' && u.avatar.startsWith('https://cdn.discordapp.com/avatars/'+u.id+'/') ?
+          u.avatar.slice(0,256) : null
+      }));
+      if (users.length) rooms.push({ id:room.id, guildId:room.guildId, name:label(room.name,'Voice channel'), users });
+    }
+    return { status:feed.status, guilds, rooms };
+  } catch {
+    // The optional feed must never take the existing call connection offline.
+    return unavailable;
+  }
+}
+
 // Return only the fields the voice panel needs. Nothing else from RPC is exposed.
 function snapshot({ channel, mute, deaf }) {
   return {
@@ -150,6 +187,7 @@ function snapshot({ channel, mute, deaf }) {
     channel: !channel ? null : {
       id: String(channel.id), name: String(channel.name), guildId: channel.guildId ? String(channel.guildId) : null,
       users: channel.users.map(u => ({
+        ...(typeof u.id === 'string' && ID.test(u.id) ? { id:u.id } : {}),
         name: String(u.name), self: !!u.self, mute: !!u.mute, deaf: !!u.deaf,
         stream: !!u.stream, speaking: !!u.speaking, avatar: typeof u.avatar === 'string' ? u.avatar : null
       }))
@@ -198,7 +236,7 @@ function createBridge({ key, clientId, connect, runHelper = launch, openMirror, 
         onUpdate(data) {
           if (!closed && generation === attempt) {
             state = snapshot(data);
-            mirror.sync(state.channel?.id);
+            mirror.sync(state.channel?.id, data.channel?.users);
           }
         }
       });
@@ -226,7 +264,7 @@ function createBridge({ key, clientId, connect, runHelper = launch, openMirror, 
     res.setHeader('Access-Control-Expose-Headers', 'X-Mirror-State, X-Mirror-Area');
     if (req.method === 'OPTIONS') {
       res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
-      res.setHeader('Access-Control-Allow-Headers', 'X-Voice-Key, X-Voice-Request, X-Mirror-Id, X-Mirror-Area, X-Mirror-Mode, X-Mirror-Wait, Content-Type');
+      res.setHeader('Access-Control-Allow-Headers', 'X-Voice-Key, X-Voice-Request, X-Voice-Servers, X-Voice-Channel, X-Mirror-Id, X-Mirror-Area, X-Mirror-Mode, X-Mirror-Wait, Content-Type');
       res.setHeader('Access-Control-Allow-Private-Network', 'true');
       res.setHeader('Access-Control-Max-Age', '600');
       return reply(204);
@@ -242,8 +280,43 @@ function createBridge({ key, clientId, connect, runHelper = launch, openMirror, 
       return mirror.request(req, res, reply, session && state.channel?.id);
     }
     if (swipeRoutes.has(route)) return pages.request(req, reply);
+    const canSelect = state.connected && typeof session?.feed === 'function' &&
+      typeof session.join === 'function' && typeof session.leave === 'function';
     if (route === '/state' && req.method === 'GET') {
-      return reply(200, pages.enabled ? { ...state, pageSwipes: true, swipeDirections: true } : state);
+      const data = pages.enabled ? { ...state, pageSwipes: true, swipeDirections: true } : { ...state };
+      if (canSelect && localOrigin(req.headers.origin)) data.canSelectVoice = true;
+      const filter = req.headers['x-voice-servers'];
+      if (filter !== undefined) {
+        if (!localOrigin(req.headers.origin)) return reply(403);
+        const ids = selectedServers(filter);
+        if (!ids) return reply(400);
+        if (canSelect && !state.channel) data.feed = activity(session, ids);
+      }
+      return reply(200, data);
+    }
+    if (route === '/join' || route === '/leave') {
+      if (req.method !== 'POST') return reply(405);
+      if (!localOrigin(req.headers.origin)) return reply(403);
+      const id = req.headers['x-voice-channel'];
+      if (!ID.test(id) || req.headers['transfer-encoding'] !== undefined ||
+          (req.headers['content-length'] ?? '0') !== '0') return reply(400);
+      if (!canSelect) return reply(503);
+      if (pending) return reply(409);
+      const joining = route === '/join', owner = session;
+      if (joining) {
+        const ids = selectedServers(req.headers['x-voice-servers']);
+        if (!ids?.length) return reply(400);
+        if (state.channel || !activity(owner, ids).rooms.some(room => room.id === id)) return reply(409);
+      } else if (state.channel?.id !== id) return reply(409);
+      pending = true;
+      try {
+        if (joining) await owner.join(id);
+        else await owner.leave(id);
+        if (session !== owner || !state.connected) return reply(503);
+        return reply((joining ? state.channel?.id === id : !state.channel) ? 204 : 409);
+      } catch {
+        return reply(409);
+      } finally { pending = false; }
     }
     const helper = helpers.get(route);
     if (!helper && !['/mute', '/deafen', '/state'].includes(route)) return reply(404, offline('Unknown action.'));

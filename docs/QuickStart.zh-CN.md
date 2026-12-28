@@ -1,10 +1,16 @@
-# Discord Voice 0.7.4 · XENEON EDGE 一键观看与滑动翻页
+# Discord Voice 0.8.0 · XENEON EDGE 语音动态与一键观看
 
 ## 升级
 
 1. 建议等通话结束再更新。若旧版启用了 **Start with Windows**，先取消勾选，再从系统托盘退出旧版 Discord Voice。
 2. 解压整个文件夹，保留 **Companion** 目录。双击 **Discord Voice.exe**。程序会沿用原来的应用 ID 和配对信息。可在新版重新勾选 **Start with Windows**。
-3. 已安装 0.7.1 至 0.7.3 小组件的用户只需将 Windows 端程序升级到 0.7.4 即可修正滑动方向。若旧版小组件的翻页提示方向相反，请导入新版小组件以更新提示。更早的版本请点击 **Open iCUE widget**，导入 **Discord-Voice.icuewidget**。若进入演示模式，点齿轮，选择 **View call** 或 **Pair with PC**。配对时确认两边的六位数字一致。首次使用请参照 [Setup.md](Setup.md)。
+3. 点击 **Open iCUE widget**，导入配套的 **Discord-Voice.icuewidget** 并更新现有小组件。无需删除页面上的小组件。若进入演示模式，点齿轮，选择 **View call** 或 **Pair with PC**。配对时确认两边的六位数字一致。首次使用请参照 [Setup.md](Setup.md)。
+
+## 语音动态
+
+在 **Follow my call** 模式下，未加入通话时会看到 **In voice now**。点击 **Choose servers**，选择最多八个服务器并保存。小组件只查询所选服务器的语音频道。点击频道展开成员名单，再点成员即可标星。**Starred** 仅显示有星标成员的频道。点击 **Join** 加入通话，点击 **Leave call** 离开。每个小组件单独保存在本机选择的服务器和星标成员 ID，成员名单只保留在内存中。
+
+双击正在播放的视频即可隐藏控件并铺满小组件，单击可重新显示控件。若 Discord 明确报告最后一个远程直播结束，程序会等待八秒再停止预览并尝试恢复弹窗位置。未收到直播状态或仍有其他直播时，请手动点击 **Stop**。
 
 ## 滑动翻页
 
@@ -17,6 +23,15 @@
 在 **Follow my call** 模式下，从风景图、成员名称、标题或空白处开始滑动，**右滑**返回上一页，**左滑**前往下一页，松手时翻页。未加入语音频道时也能用。列表仍可上下滚动。按钮、直播卡片、视频、弹窗和 iCUE 编辑器预览不会触发翻页。全屏观看时先轻触视频缩回。滑动时请松开键盘上的修饰键。
 
 **动画模式无法翻页时**，请确认 Windows 将唯一一台 XENEON EDGE 设为扩展副屏，分辨率为 2560 × 720，方向为横向且未旋转。iCUE 5 需安装在 Program Files 下的默认位置，并在 EDGE 上全屏显示，避免其他窗口遮挡。如果无法发送滑动手势，程序会跳过本次翻页。需要时可手动切换到 **Keyboard shortcuts**。
+
+## 自定义背景
+
+在 EDGE 上使用此功能前，请先导入新版小组件。独立浏览器预览中选择的图片仅在本次会话中有效。
+
+1. 在 iCUE 的小组件属性中打开 **Appearance → Background image**，选择本地 PNG 或 JPEG 图片。可以在 **Image Settings** 里拖动、缩放或旋转。选框对应整个小组件，风景面板取选框的中间部分。更改 iCUE 选框或角度会重置两种布局的裁剪起点。
+2. 在 EDGE 上点击小组件的设置齿轮，打开 **Appearance**。默认的 **Landscape panel** 只替换风景图，**Full backdrop** 则铺满整个小组件。两种布局分别记住裁剪区域。
+3. 拖动选框可移动取景位置，拖动边角或调整 **Zoom** 可缩放。选框会保持当前布局的宽高比。点 **Reset crop** 重置选框，点 **Use original landscape** 恢复自带风景图。
+4. 调整 **Image dimming** 后，点 **Save** 保存或 **Cancel** 放弃修改。背景设置不会改变直播画面的亮度或滑动翻页的方向。
 
 ## 一键观看
 

@@ -10,14 +10,16 @@
   <meta name="x-icue-property" content="discordServer" data-label="tr('Server ID or channel link')" data-type="textfield" data-default="''" />
   <meta name="x-icue-property" content="virtualDeviceId" data-label="tr('Virtual device')" data-type="stream-deck-virtual-device" />
   <meta name="x-icue-property" content="voiceTiles" data-label="tr('Current call tiles (4 x 3)')" data-type="switch" data-default="false" />
+  <meta name="x-icue-property" content="backgroundImage" data-label="tr('Background image')" data-type="media-selector" data-filters="['*.png','*.jpg','*.jpeg']" />
   <meta name="x-icue-info" content="appStatus" data-label="'Stream Deck'" data-type="app-status" data-default="" application="stream-deck" />
   <script id="x-icue-groups" type="application/json">
-    [{"title":"tr('Discord Voice')","properties":["pairingCode","discordServer"]},{"title":"tr('Voice controls')","properties":["virtualDeviceId","voiceTiles","appStatus"]}]
+    [{"title":"tr('Discord Voice')","properties":["pairingCode","discordServer"]},{"title":"tr('Appearance')","properties":["backgroundImage"]},{"title":"tr('Voice controls')","properties":["virtualDeviceId","voiceTiles","appStatus"]}]
   </script>
 </head>
 <body>
   <main id="panel">
     <div class="banner">
+      <img id="backgroundArt" src="assets/dusk.png" alt="" draggable="false" />
       <div class="brand"><span data-icon="discord"></span>Discord</div>
       <div class="tools">
         <button id="mode" aria-label="Widget mode and setup">Demo</button>
@@ -38,6 +40,7 @@
         <div class="sectionHead">
           <h2 id="roomTitle"></h2>
           <button id="jump" aria-label="Open channel in Discord" data-icon="external-link" hidden></button>
+          <button id="leaveVoice" hidden>Leave call</button>
         </div>
         <div id="roster" class="list"></div>
       </section>
@@ -68,6 +71,14 @@
         </div>
       </section>
       <section id="tiles" aria-label="Current voice call from Stream Deck" hidden></section>
+      <section id="voiceFeed" aria-label="Voice activity" hidden>
+        <div class="feedBar">
+          <button id="allChannels" aria-pressed="true">All channels</button>
+          <button id="starredChannels" aria-pressed="false">Starred</button>
+          <button id="feedServers" aria-label="Preferred servers">Servers<span id="serverCount"></span></button>
+        </div>
+        <div id="voiceRooms" class="list"></div>
+      </section>
       <section class="message" id="empty" hidden>
         <div class="msgIcon" data-icon="radio"></div>
         <div><h3 id="emptyTitle"></h3><p id="emptyBody"></p></div>
@@ -81,15 +92,55 @@
   <dialog id="sheet" aria-labelledby="sheetTitle">
     <div class="sheetHead">
       <h2 id="sheetTitle">Widget settings</h2>
+      <button id="appearanceSettings" class="secondary" hidden>Appearance</button>
       <button id="dimVideo" aria-pressed="false" title="Dim the stream on this widget only" hidden>Dim video<span aria-hidden="true"></span></button>
       <button id="close" class="round" data-icon="x" aria-label="Close"></button>
     </div>
     <div id="sheetBody"></div>
   </dialog>
+  <template id="appearanceTemplate">
+    <div id="appearanceEditor">
+      <section class="framing">
+        <div class="row cropHead"><h3>Crop area</h3><small id="cropSize"></small><button id="fitBackground">Reset crop</button></div>
+        <div id="photoWell">
+          <button id="cropPhoto" aria-label="Move the selection with arrow keys, plus or minus to zoom" aria-describedby="cropHelp">
+            <img id="cropSource" alt="" draggable="false" />
+            <span id="cropBox" aria-hidden="true"><i></i><i></i><i></i><i></i></span>
+          </button>
+        </div>
+        <small id="cropHelp">Drag the frame to move it or pull a corner to resize.</small>
+      </section>
+      <section class="appearanceChoices" aria-label="Background options">
+        <div class="row backgroundModes" role="group" aria-label="Image placement">
+          <button id="panelBackground" aria-pressed="true">Landscape panel</button>
+          <button id="fullBackground" aria-pressed="false">Full backdrop</button>
+        </div>
+        <div class="row sourceChoice">
+          <div id="cropPreview"><img alt="Selected area" draggable="false" /></div>
+          <div>
+            <small id="backgroundHint" role="status"></small>
+            <input id="backgroundFile" type="file" accept="image/png,image/jpeg" aria-label="Choose a local image for this preview" hidden />
+            <button id="originalBackground" hidden>Use original landscape</button>
+          </div>
+        </div>
+        <label for="backgroundZoom">Zoom <output id="zoomValue" for="backgroundZoom"></output></label>
+        <input type="range" id="backgroundZoom" min="100" max="500" value="100" />
+        <label for="backgroundDim">Image dimming <output id="dimValue" for="backgroundDim"></output></label>
+        <input type="range" id="backgroundDim" min="0" max="80" value="0" />
+        <div class="row backgroundActions">
+          <button class="secondary" id="cancelBackground">Cancel</button>
+          <button class="primary" id="saveBackground">Save</button>
+        </div>
+      </section>
+    </div>
+  </template>
   <script src="icons.js"></script>
   <script src="avatars.js"></script>
   <script src="deck.js"></script>
   <script src="local.js"></script>
+  <script src="crop.js"></script>
+  <script src="appearance.js"></script>
+  <script src="feed.js"></script>
   <script src="voice.js"></script>
 </body>
 </html>
