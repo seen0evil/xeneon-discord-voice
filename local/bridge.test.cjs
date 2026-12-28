@@ -95,7 +95,7 @@ test('preflight, origin, host, pairing, method and exact routes', async t => {
   assert.match(pre.headers['access-control-allow-headers'], /X-Mirror-Id/i);
   assert.match(pre.headers['access-control-allow-headers'], /X-Mirror-Area/i);
   assert.match(pre.headers['access-control-allow-headers'], /X-Mirror-Mode/i);
-  for (const route of ['/state','/mute','/deafen','/call','/share','/watch','/watch/stop','/frame']) {
+  for (const route of ['/state','/mute','/deafen','/call','/share','/watch','/watch/stop','/watch/behind','/frame']) {
     const method = route === '/state' || route === '/frame' ? 'GET' : 'POST';
     const a = await send(route, method, { Cookie: 'key=' + key });
     assert.equal(a.code, 401);
@@ -443,6 +443,61 @@ test('invalid or oversized pipe output and cancelled dialog never send video', a
   assert.match((await a.frame()).body.error,/cancelled/);
 });
 const savedCrop = Buffer.alloc(430, 249).toString('base64');
+test('behind is a fixed action for the live owner only and reports native success or denial',async t=>{
+  const a=await captureTest(t);
+  const behind=(id=first)=>a.send('/watch/behind','POST',mirrorHeaders(id));
+  assert.equal((await a.send('/state')).body.mirrorBehind,true);
+  assert.equal((await behind()).code,410);
+  await a.watch();
+  const child=a.opened[0];
+  assert.equal((await behind()).code,409);
+  child.stdout.write(packet(1));
+  assert.equal((await behind()).code,409);
+  await a.frame();
+  assert.equal((await behind(other)).code,410);
+  assert.equal((await a.send('/watch/behind?window=any','POST',mirrorHeaders())).code,404);
+  assert.equal(child.stdin.read(),null);
+  let received=once(child.stdin,'readable');
+  const request=behind();
+  await received;
+  assert.equal(child.stdin.read().toString(),'BEHIND\n');
+  assert.equal((await behind()).code,409);
+  child.stdout.write('BEHIND ok\n');
+  assert.deepEqual((await request).body,{status:'behind'});
+  child.stdout.write(packet(2)+'WAITING\n');
+  const looking=await a.frame();
+  assert.equal(looking.code,204);assert.equal(looking.headers['x-mirror-state'],'searching');
+  assert.equal((await behind()).code,409);
+  child.stdout.write(packet(3)+'PAUSED\n');
+  const pause=await a.frame();
+  assert.equal(pause.code,204);assert.equal(pause.headers['x-mirror-state'],'paused');
+  received=once(child.stdin,'readable');
+  const denied=behind();
+  await received;
+  assert.equal(child.stdin.read().toString(),'BEHIND\n');
+  child.stdout.write('BEHIND denied\n');
+  assert.equal((await denied).code,409);
+  child.stdout.write(packet(4));
+  assert.deepEqual((await a.frame()).body,frame(4));
+  assert.equal(child.killed,false);
+});
+test('a timed-out placement cannot be confirmed by a late reply, and leaving ends a pending action',async t=>{
+  const a=await captureTest(t);
+  await a.watch();const child=a.opened[0];child.stdout.write(packet(1));await a.frame();
+  let received=once(child.stdin,'readable');
+  const expired=a.send('/watch/behind','POST',mirrorHeaders());
+  await received;child.stdin.read();
+  await a.time.tick(2500);
+  assert.equal((await expired).code,409);
+  assert.equal((await a.send('/watch/behind','POST',mirrorHeaders())).code,409);
+  child.stdout.write('BEHIND ok\n');
+  received=once(child.stdin,'readable');
+  const cancelled=a.send('/watch/behind','POST',mirrorHeaders());
+  await received;
+  a.events.onUpdate({...a.state,channel:null});
+  assert.equal((await cancelled).code,409);
+  assert.ok(child.killed);
+});
 test('detection is explicit, cannot carry a saved area or inject options, and aborts on lost detection',async t=>{
   const a=await captureTest(t);
   const detect=(id=first,extra={})=>a.send('/watch','POST',{...mirrorHeaders(id),'X-Mirror-Mode':'detect',...extra});
@@ -469,6 +524,27 @@ test('detection is explicit, cannot carry a saved area or inject options, and ab
   await detect(other);
   await a.time.tick(8000);await a.frame(other);await a.time.tick(7001);
   assert.ok(a.opened.at(-1).killed);
+});
+test('manual Stop revokes access immediately and lets the picker return a parked window',async t=>{
+  const a=await captureTest(t);
+  await a.area();
+  const child=a.opened[0];
+  child.stdout.write('PICKING\nAREA clear\n'+packet(5));
+  assert.equal((await a.frame()).code,200);
+  assert.equal((await a.stop()).code,200);
+  assert.ok(child.stdin.writableEnded);
+  assert.equal(child.killed,false);
+  child.stdout.write(packet(7));
+  assert.equal((await a.frame()).code,410);
+  child.emit('close');
+  await a.time.tick(3100);
+  assert.equal(child.killed,false);
+  await a.area('new',other);
+  const hung=a.opened.at(-1);
+  a.events.onUpdate({...a.state,channel:null});
+  assert.ok(hung.stdin.writableEnded);
+  await a.time.tick(2900);
+  assert.ok(hung.killed);
 });
 test('area setup is opt-in, returns the protected selection on the first delivered frame only', async t=>{
   const a=await captureTest(t);

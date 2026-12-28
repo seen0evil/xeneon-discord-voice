@@ -28,11 +28,14 @@ sealed partial class WindowSource {
 sealed class MirrorFixture : Form {
     [DllImport("user32.dll")] static extern bool SetProcessDPIAware();
     [DllImport("user32.dll")] static extern bool SetWindowPos(IntPtr hwnd,IntPtr z,int x,int y,int w,int h,uint flags);
+    [DllImport("user32.dll")] static extern bool ShowWindow(IntPtr hwnd,int command);
+    Color fill=Color.Empty;
     protected override CreateParams CreateParams {
         get{var p=base.CreateParams;p.ExStyle|=0x08000080;return p;}
     }
     protected override bool ShowWithoutActivation{get{return true;}}
     protected override void OnPaint(PaintEventArgs e) {
+        if(!fill.IsEmpty){e.Graphics.Clear(fill);return;}
         var g=e.Graphics;g.Clear(Color.FromArgb(20,60,218));
         using(var brush=new SolidBrush(Color.FromArgb(20,205,85)))g.FillRectangle(brush,Width/2,0,Width,Height);
     }
@@ -186,6 +189,106 @@ sealed class MirrorFixture : Form {
             return 0;
         }
     }
+    static void Hold(MirrorFixture panel,RegionFeed feed,string heartbeat,int duration) {
+        var clock=Stopwatch.StartNew();
+        long next=0;
+        while(clock.ElapsedMilliseconds<duration) {
+            if(heartbeat!=null && clock.ElapsedMilliseconds>=next) {
+                feed.Accept(heartbeat);next=clock.ElapsedMilliseconds+165;
+            }
+            Pump(panel);
+        }
+    }
+    static string[] Drain(TextWriter sync,StringWriter buffer) {
+        lock(sync) {
+            string block=buffer.ToString();
+            buffer.GetStringBuilder().Clear();
+            return block.Split(new[]{'\r','\n'},StringSplitOptions.RemoveEmptyEntries);
+        }
+    }
+    static bool HasOnlyVideo(string[] lines,Size size,Color color) {
+        if(lines.Length==0){Console.WriteLine("No frames");return false;}
+        foreach(var line in lines) {
+            if(!line.StartsWith("LIVE ",StringComparison.Ordinal)){Console.WriteLine("Control: "+line.Split(' ')[0]);return false;}
+            using(var data=new MemoryStream(Convert.FromBase64String(line.Substring(5))))
+            using(var jpeg=new Bitmap(data)) {
+                if(jpeg.Size!=size){Console.WriteLine("Unexpected size "+jpeg.Size);return false;}
+                var c=jpeg.GetPixel(size.Width/2,size.Height/2);
+                if(Math.Abs(c.R-color.R)>12 || Math.Abs(c.G-color.G)>12 || Math.Abs(c.B-color.B)>12){
+                    Console.WriteLine("Expected "+color+" but got "+c);return false;
+                }
+            }
+        }
+        return true;
+    }
+    static bool PausedCleanly(string[] lines,string expected) {
+        if(lines.Length==0 || lines[lines.Length-1]!=expected)return false;
+        for(int i=0;i<lines.Length-1;i++)if(!lines[i].StartsWith("LIVE ",StringComparison.Ordinal))return false;
+        return true;
+    }
+    // Drive real WGC with a simulated metadata feed for this process's panel.
+    // A red image is displayed only while unconfirmed and may never be sent.
+    static int RecoveryFixture(MirrorFixture panel) {
+        const string a="FOUND 0 0 240 270 480 270",b="FOUND 0 0 260 300 520 300";
+        var small=new Size(240,270);
+        panel.Text="Recovery fixture";
+        panel.ClientSize=new Size(480,270);
+        panel.fill=Color.Blue;Pump(panel);
+        var source=WindowSource.OwnPanel(panel.Handle);
+        var feed=new RegionFeed();
+        feed.Accept(a);
+        using(var buffer=new StringWriter())
+        using(var done=new ManualResetEventSlim()) {
+            string reason=null;
+            var output=TextWriter.Synchronized(buffer);
+            var session=new MirrorSession(source,output,delegate(string result){reason=result;done.Set();},null,feed);
+            session.Start();
+            try {
+                Hold(panel,feed,a,1400);
+                if(!HasOnlyVideo(Drain(output,buffer),small,Color.Blue))return 81;
+                panel.fill=Color.Red;
+                Hold(panel,feed,"LOST",450);
+                if(!PausedCleanly(Drain(output,buffer),"WAITING"))return 82;
+                feed.Accept(a);
+                Hold(panel,feed,null,300);
+                if(Drain(output,buffer).Length!=0)return 83;
+                panel.fill=Color.Lime;Pump(panel);
+                Hold(panel,feed,a,1300);
+                if(!HasOnlyVideo(Drain(output,buffer),small,Color.Lime)){Console.WriteLine("Ended: "+reason);return 84;}
+                // Minimize only the fixture-owned window, without activating it.
+                ShowWindow(panel.Handle,7);
+                Hold(panel,feed,a,370);
+                if(!source.Minimized || !PausedCleanly(Drain(output,buffer),"PAUSED"))return 85;
+                Hold(panel,feed,"MINIMIZED",360);
+                panel.fill=Color.Blue;
+                ShowWindow(panel.Handle,4);
+                SetWindowPos(panel.Handle,new IntPtr(1),0,0,0,0,0x0053);
+                Hold(panel,feed,"MINIMIZED",370);
+                if(source.Minimized || Drain(output,buffer).Length!=0)return 86;
+                Hold(panel,feed,a,1350);
+                var restored=Drain(output,buffer);
+                if(restored.Length>0 && restored[0]=="WAITING")restored=Array.FindAll(restored,s=>s!="WAITING");
+                if(!HasOnlyVideo(restored,small,Color.Blue))return 87;
+                panel.ClientSize=new Size(520,300);
+                panel.fill=Color.Red;
+                Hold(panel,feed,"LOST",480);
+                if(!PausedCleanly(Drain(output,buffer),"WAITING"))return 88;
+                panel.fill=Color.Lime;Pump(panel);
+                Hold(panel,feed,b,1300);
+                if(!HasOnlyVideo(Drain(output,buffer),new Size(260,300),Color.Lime))return 89;
+                feed.Accept("NONE");
+                Hold(panel,feed,null,400);
+                if(!done.IsSet || reason!="changed")return 90;
+                return 0;
+            } finally {
+                session.Stop();
+                var timeout=Stopwatch.StartNew();
+                while(!done.IsSet && timeout.ElapsedMilliseconds<2500)Pump(panel);
+                if(!done.IsSet)Environment.Exit(91);
+                panel.fill=Color.Empty;
+            }
+        }
+    }
     [STAThread] static int Main(string[] args) {
         if(args.Length==2 && (args[0]=="--window" || args[0]=="--follow"))return Stub(args[0]=="--follow");
         if(args.Length!=1 || args[0]!="--synthetic")return 64;
@@ -205,7 +308,10 @@ sealed class MirrorFixture : Form {
                     (status==0?" PASS":" FAIL at check "+status));
                 if(status!=0)return status;
             }
-            return 0;
+            int recovery=RecoveryFixture(panel);
+            Console.WriteLine("Temporary loss, minimize, restore, resize and frame isolation"+
+                (recovery==0?" PASS":" FAIL at check "+recovery));
+            return recovery;
         }
     }
 }

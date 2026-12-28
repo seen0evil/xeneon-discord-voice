@@ -300,7 +300,7 @@
   }
   function drawStreams() {
     // Keep the active canvas and its backing store intact across voice events.
-    if(watching()) return;
+    if(watching()) return updateBehind();
     const list=$('streamList'), oldScroll=list.scrollTop;
     const saved=!!savedArea();
     $('areaOptions').hidden=!saved;
@@ -335,6 +335,28 @@
   }
   const player=$('mirrorPlayer'), canvas=$('mirrorCanvas');
   const watching=()=>!player.hidden;
+  let behindRequest=null, recoveryHint, hiddenStop;
+  function updateBehind() {
+    const button=$('mirrorBehind'), paused=player.dataset.state==='paused';
+    button.hidden=!watching() || !link.canBehind();
+    button.disabled=!!behindRequest;
+    const label=paused?'Restore behind':'Send behind';
+    button.title=label;
+    button.setAttribute('aria-label',label);
+    $('behindLabel').textContent=label;
+    if(paused) $('mirrorStatus').textContent=button.hidden?
+      'Discord is minimized. Restore the window.':'Discord is minimized. Tap Restore behind.';
+  }
+  $('mirrorBehind').onclick=async()=>{
+    if(!watching() || behindRequest || !link.canBehind()) return;
+    const request=behindRequest=link.behind();
+    updateBehind();
+    const result=await request;
+    if(request!==behindRequest) return;
+    behindRequest=null;
+    updateBehind();
+    if(result) notify(result,Math.min(5800,Math.max(2200,result.length*65)));
+  };
   function expandMirror(expanded) {
     player.classList.toggle('expanded',expanded);
     for(const el of document.querySelectorAll('.banner,.members,#controls')) el.inert=expanded;
@@ -347,26 +369,39 @@
     $('mirrorExpand').innerHTML=icon(expanded?'arrow-left':'maximize-2');
   }
   function mirrorStatus(state) {
-    if(player.dataset.state===state) return;
+    if(player.dataset.state===state) {
+      if($('mirrorBehind').hidden===link.canBehind()) updateBehind();
+      return;
+    }
+    clearTimeout(recoveryHint);
     player.dataset.state=state;
-    const live=state==='live', paused=state==='paused';
+    const live=state==='live', paused=state==='paused', searching=state==='searching';
     $('mirrorMessage').hidden=live;
-    $('mirrorFlag').textContent=live?'Live':paused?'Paused':'Streams';
+    $('mirrorFlag').textContent=live?'Live':paused?'Paused':searching?'Reconnecting':'Streams';
     $('streamHead').textContent='Streams';
+    updateBehind();
     if(live) return;
     // Clear the old window's pixels immediately on pause or a source change.
     canvas.width=canvas.height=1;
     const matching=state==='matching', finding=matching && player.dataset.method==='detect';
     $('mirrorGlyph').innerHTML=icon(paused?'pause':matching?'maximize-2':state==='choosing'?'monitor':'waves');
-    $('mirrorTitle').textContent=paused?'Stream paused':finding?'Finding stream':matching?'Finding saved area':state==='choosing'?'Choose a window':'Waiting for video';
-    $('mirrorStatus').textContent=paused?'Restore your Discord window.':finding?'Keep one Go Live video in focus.':matching?'Keep Discord open on this PC.':state==='choosing'?
-      'Select Discord on your main screen.':'Keep Discord open on this PC.';
+    $('mirrorTitle').textContent=paused?'Stream paused':searching?'Reconnecting':finding?'Finding stream':matching?'Finding saved area':state==='choosing'?'Choose a window':'Waiting for video';
+    if(!paused) $('mirrorStatus').textContent=searching?'Looking for the video again…':finding?'Keep one Go Live video in focus.':matching?'Keep Discord open on this PC.':state==='choosing'?
+      'Select Discord on your main screen.':'Bring Discord back and check the video.';
+    if(searching || matching) recoveryHint=setTimeout(()=>{
+      if(watching() && player.dataset.state===state) $('mirrorStatus').textContent=
+        player.dataset.method==='detect'?'Bring Discord back and focus one stream.':'Bring the Discord window back into view.';
+    },3000);
   }
   function finishMirror(message) {
+    clearTimeout(recoveryHint);
+    clearTimeout(hiddenStop);
+    behindRequest=null;
     expandMirror(false);
     player.hidden=true;
     delete player.dataset.state;
     delete player.dataset.method;
+    updateBehind();
     canvas.width=canvas.height=1;
     $('streamList').hidden=false;
     if(mode==='call' && room()) {
@@ -412,21 +447,25 @@
       ended:finishMirror
     });
   }
+  function behindHint() {
+    return call?.mirrorBehind?'<p class="behindHint"><span aria-hidden="true">'+icon('send-behind')+'</span><span><strong>Send behind</strong> keeps Discord open under your game. Minimizing pauses video.</span></p>':'';
+  }
   function watchMethods(body,saved) {
     const scope=key(), channel=call.channel.id;
     const manual=saved?
       '<div class="methodTitle">'+icon('maximize-2')+'<b>Saved area</b><span class="truncate" id="areaChannel"></span></div>'+
-      '<p>Watch uses the same spot in Discord each time. Finding a stream leaves this saved area unchanged.</p>'+
+      '<p>Watch reuses your crop and any saved pop-out placement. Use Change area to choose another window.</p>'+
       '<div class="row"><button class="secondary" id="forgetArea">Forget area</button><button class="secondary" id="changeArea">Change area</button></div>':
-      '<div class="methodTitle">'+icon('monitor')+'<b>Manual crop</b></div>'+
-      '<p'+(call.mirrorArea?' class="areaHint"':'')+'>Choose Discord on your main screen and drag to crop.'+
-      (call.mirrorArea?' Select <strong>Remember this area</strong> in Windows for one-tap viewing in this channel.':' Audio stays in Discord.')+'</p>'+
+      '<div class="methodTitle">'+icon('monitor')+'<b>Pop-out or manual crop</b></div>'+
+      '<p'+(call.mirrorArea?' class="areaHint"':'')+'>'+
+      (call.mirrorBehind?'For a pop-out, turn off Stay On Top and select <strong>Park behind iCUE</strong> in Windows. Drag to crop and choose <strong>Remember this area</strong>.':
+        'Choose a Discord window and drag to crop.'+(call.mirrorArea?' Select <strong>Remember this area</strong> to reuse the crop.':' Audio stays in Discord.'))+'</p>'+
       '<div class="row"><button class="secondary" id="chooseSource">Choose window</button></div>';
     body.innerHTML='<div class="watchMethods"><section class="findMethod">'+
       '<div class="methodTitle">'+icon('monitor-play')+'<b>Focused video</b><span class="trial">Experimental</span></div>'+
       '<p>Play one Go Live stream in Discord’s main window and click the video to focus it. No pop-out needed. Overlays may appear here.</p>'+
       '<div class="row"><button class="primary" id="findStream">Find playing stream</button><button class="secondary" id="callOpen">Open Discord</button></div>'+
-      '</section><section>'+manual+'</section></div>';
+      '</section><section>'+manual+'</section></div>'+behindHint();
     $('findStream').onclick=()=>{
       if(scope===key() && channel===call?.channel?.id && $('sheet').open && modalKind==='watch') beginMirror('detect');
     };
@@ -448,10 +487,10 @@
     if(call.mirrorDetect) return watchMethods(body,false);
     body.innerHTML='<div class="watchIntro"><span>'+icon('monitor-play')+'</span><div><b>Play the stream in Discord first.</b>'+
       '<p>Use your main Discord window. No pop-out needed.</p></div></div>'+
-      '<p>Choose Discord on your main screen and drag to crop the video. Audio stays in Discord.</p>'+
+      '<p>Choose the main Discord window or a pop-out and drag to crop the video. Audio stays in Discord.</p>'+
       (call.mirrorArea?'<p class="areaHint">Select <strong>Remember this area</strong> in Windows to watch with one tap next time you’re in this channel.</p>':'')+
       '<div class="row watchActions"><button class="secondary" id="callOpen">Open Discord</button>'+
-      '<button class="primary" id="chooseSource">Choose window</button></div>';
+      '<button class="primary" id="chooseSource">Choose window</button></div>'+behindHint();
     $('callOpen').onclick=()=>localAction('call');
     $('chooseSource').onclick=()=>beginMirror();
   }
@@ -463,7 +502,7 @@
     else body.innerHTML='<div class="watchIntro"><span>'+icon('maximize-2')+'</span><div><b>One-tap Watch</b><p id="areaChannel" class="truncate"></p></div></div>'+
       '<p>Watch shows the same part of Discord each time. Check that the stream is still in that spot before you tap.</p>'+
       '<div class="row watchActions"><button class="secondary" id="forgetArea">Forget area</button>'+
-      '<button class="primary" id="changeArea">Change area</button></div>';
+      '<button class="primary" id="changeArea">Change area</button></div>'+behindHint();
     $('areaChannel').textContent=call.channel.name;
     $('forgetArea').onclick=()=>{
       close();
@@ -819,13 +858,19 @@
   const events={onICUEInitialized:sync,onDataUpdated:sync};
   if(typeof icueEvents!=='undefined' && icueEvents) Object.assign(icueEvents,events);
   else {try { icueEvents=events; } catch { window.icueEvents=events; }}
-  window.addEventListener('pagehide',()=>{stopNetwork();link.stop();});
-  // Some embedded hosts report hidden for their entire lifetime. Only stop
-  // a running mirror when a previously visible view actually becomes hidden.
+  window.addEventListener('pagehide',()=>{clearTimeout(hiddenStop);stopNetwork();link.stop();});
+  // iCUE can hide its editor web view while the physical display is still in
+  // use. Page teardown, session expiry and call changes remain authoritative.
+  // Allow a brief focus switch to the native picker in browser previews.
   let wasVisible=document.visibilityState==='visible';
   document.addEventListener('visibilitychange',()=>{
     const visible=document.visibilityState==='visible';
-    if(wasVisible && document.visibilityState==='hidden') link.stopMirror();
+    const deviceView=typeof iCUE!=='undefined' && iCUE?.isPreview===false;
+    if(visible) clearTimeout(hiddenStop);
+    else if(!deviceView && wasVisible && watching() && document.visibilityState==='hidden') {
+      clearTimeout(hiddenStop);
+      hiddenStop=setTimeout(()=>{if(document.visibilityState==='hidden') link.stopMirror();},6000);
+    }
     wasVisible=visible;
   });
   document.addEventListener('freeze',()=>link.stopMirror());

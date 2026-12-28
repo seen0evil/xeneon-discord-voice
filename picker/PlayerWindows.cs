@@ -14,7 +14,11 @@ internal static class PlayerWindows
     [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, out int pid);
     [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr h);
     [DllImport("user32.dll")] static extern bool IsWindowEnabled(IntPtr h);
-    [DllImport("user32.dll")] static extern bool IsIconic(IntPtr h);
+    [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr h);
+    public static bool SameWindow(IntPtr h,int pid) {
+        int check;
+        return h!=IntPtr.Zero && GetWindowThreadProcessId(h,out check)!=0 && check==pid && IsWindowVisible(h);
+    }
     [DllImport("dwmapi.dll")] static extern int DwmGetWindowAttribute(IntPtr h, int attribute, out int value, int size);
     [DllImport("user32.dll")] static extern IntPtr GetWindow(IntPtr h, int relation);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)]

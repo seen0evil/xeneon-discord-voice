@@ -14,10 +14,12 @@ process.chdir(__dirname);
   ]},mute:false,deaf:false};
   let publish, prompt, source;
   const areaToken=randomBytes(384).toString('base64');
-  const guardHeaders=[],detectHeaders=[];
+  const guardHeaders=[],detectHeaders=[],behindRequests=[];
   const app=createBridge({key,clientId:'123456789012345678',emit:e=>{if(e.type==='pair')prompt=e;},
     openMirror(useArea,detect){
       source=Object.assign(new EventEmitter(),{stdout:new PassThrough(),stdin:new PassThrough(),stopped:false,useArea,detect,kill(){this.stopped=true;}});
+      const owner=source;
+      owner.stdin.once('finish',()=>{owner.stopped=true;owner.emit('close');});
       return source;
     },connect:async({onUpdate})=>{
     onUpdate(fixture);publish=onUpdate;
@@ -37,6 +39,7 @@ process.chdir(__dirname);
       if(r.url().includes(areaToken)||r.url().includes(key))errors.push('Private data in URL');
       if(r.headers()['x-mirror-area'])guardHeaders.push([new URL(r.url()).pathname,r.method()]);
       if(r.headers()['x-mirror-mode'])detectHeaders.push([new URL(r.url()).pathname,r.method(),r.headers()['x-mirror-mode']]);
+      if(r.url().endsWith('/watch/behind'))behindRequests.push([r.method(),!!r.headers()['x-mirror-id'],r.headers()['x-voice-key']===key,r.postData()]);
     });
     const fs=require('node:fs');
     const built=fs.readFileSync(process.argv[2]||'../outputs/Discord-Voice-Preview.html','utf8');
@@ -132,9 +135,41 @@ process.chdir(__dirname);
       assert.equal(source.stdin.read(),null);
     }
     await find();
+    assert.equal(await el('#mirrorBehind').isVisible(),false);
     send(a);await live();await color(0);
-    send(art);await p.waitForTimeout(190);
+    await el('#mirrorBehind').waitFor();
+    const behind=async (title)=>{
+      const b=el('#mirrorBehind');
+      assert.equal(await b.getAttribute('aria-label'),title);
+      const pipe=source.stdin;
+      const ready=once(pipe,'readable');
+      const ack=p.waitForResponse(r=>r.url().endsWith('/watch/behind') && r.request().method()==='POST');
+      await b.click();
+      await ready;
+      assert.equal(pipe.read().toString(),'BEHIND\n');
+      source.stdout.write('BEHIND ok\n');
+      assert.equal((await ack).status(),200);
+      await p.waitForTimeout(100);
+    };
+    send(art);await p.waitForTimeout(210);
     await p.locator('iframe').screenshot({path:'found.png'});
+    await behind('Send behind');
+    source.stdout.write('WAITING\n');
+    await el('#mirrorPlayer[data-state=searching]').waitFor();
+    assert.equal(await canvas.evaluate(el=>el.width),1);
+    send(b);await live();await color(1);
+    source.stdout.write('PAUSED\n');
+    await el('#mirrorPlayer[data-state=paused]').waitFor();
+    await behind('Restore behind');
+    source.stdout.write('WAITING\n');
+    await el('#mirrorPlayer[data-state=searching]').waitFor();
+    send(a);await live();await color(0);
+    // A damaged frame followed by a good one must recover in this session.
+    source.stdout.write('LIVE '+Buffer.from([255,216,0,0,255,217]).toString('base64')+'\n');
+    await el('#mirrorPlayer[data-state=searching]').waitFor();
+    send(b);await live();await color(1);
+    assert.equal(source.stopped,false);
+    assert.deepEqual(behindRequests,[['POST',true,true,null],['POST',true,true,null]]);
     source.stdout.write('END changed\n');
     await player.waitFor({state:'hidden'});
     assert.equal(await canvas.evaluate(el=>el.width),1);
@@ -151,6 +186,8 @@ process.chdir(__dirname);
     send(b);await color(1);
     source.stdout.write('PAUSED\n');
     await el('#mirrorPlayer[data-state=paused]').waitFor();
+    await p.waitForTimeout(160);
+    await p.locator('iframe').screenshot({path:'paused.png'});
     send(art);await live();
     await p.waitForTimeout(200);
     await p.locator('iframe').screenshot({path:'inside.png'});
@@ -240,6 +277,10 @@ process.chdir(__dirname);
     await p.waitForTimeout(200);
     await p.locator('iframe').screenshot({path:'inside-no-flag.png'});
     fixture.channel.name='Test switch';fixture.channel.id='323456789012345678';publish(fixture);
+    // Revocation and EOF are synchronous. The child finishes cleanup on
+    // the following event-loop turn, after the parked window can be restored.
+    assert.equal(source.stdin.writableEnded,true);
+    await new Promise(resolve=>setImmediate(resolve));
     assert.equal(source.stopped,true);
     await f.getByText('Test switch',{exact:true}).waitFor();
     await player.waitFor({state:'hidden'});
@@ -254,6 +295,6 @@ process.chdir(__dirname);
     await f.getByText('Join a voice channel',{exact:true}).waitFor();
     assert.equal(await el('#controls button:disabled').count(),4);
     assert.deepEqual(errors,[]);
-    console.log('PASS preview, pairing, audio, share, detected / manual / saved playback, missing markers and lost video, changing JPEG pixels, pause, expand, 8 sizes, channel switch and disconnect');
+    console.log('PASS preview, pairing, audio, share, detected / manual / saved video, send and restore behind, loss, recovery after missed detection and malformed frames, pause, expand, 8 sizes, channel switch and disconnect');
   } finally {await browser.close();app.close();}
-})().catch(err=>{console.error(err.message);process.exitCode=1});
+})().catch(err=>{console.error(err.stack||err.message);process.exitCode=1});

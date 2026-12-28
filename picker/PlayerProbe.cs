@@ -11,8 +11,8 @@ using System.Windows;
 using System.Windows.Automation;
 using System.Reflection;
 
-[assembly: AssemblyVersion("0.5.0.0")]
-[assembly: AssemblyFileVersion("0.5.0.0")]
+[assembly: AssemblyVersion("0.6.0.0")]
+[assembly: AssemblyFileVersion("0.6.0.0")]
 [assembly: AssemblyTitle("Discord Voice · Stream area detection")]
 
 internal sealed class PlayerLayout {
@@ -62,16 +62,36 @@ internal static class PlayerProbe {
     // Discord can be between layouts on the first accessibility read.
     // Require two equal readings before starting capture. After this first
     // agreement, any loss is immediately reported to the frame buffer.
-    sealed class Startup {
-        string previous;
+    sealed class Tracking {
+        string previous,confirmed;
         int attempts;
-        bool ready;
-        public string Next(string result) {
-            if(ready)return result;
-            ++attempts;
-            if(result!="NONE" && result==previous){ready=true;return result;}
+        long uncertainSince=-1,minimizedSince=-1;
+        bool started;
+        public string Next(string result,long now) {
+            if(!started && ++attempts>7)return "NONE";
+            if(result=="MINIMIZED"){
+                if(!started)return "NONE";
+                previous=confirmed=null;
+                if(minimizedSince<0)minimizedSince=now;
+                uncertainSince=-1;
+                return now-minimizedSince>=120000?"NONE":"MINIMIZED";
+            }
+            if(minimizedSince>=0 && now-minimizedSince>=120000)return "NONE";
+            minimizedSince=-1;
+            if(uncertainSince>=0 && now-uncertainSince>=7000)return "NONE";
+            if(result!="NONE" && (result==confirmed || result==previous)){
+                started=true;
+                previous=confirmed=result;
+                uncertainSince=-1;
+                return result;
+            }
+            // The very first miss invalidates the active crop. Never reuse it
+            // until two new positive observations agree on the same location.
+            confirmed=null;
             previous=result;
-            return attempts>=5?"NONE":null;
+            if(!started)return attempts>=7?"NONE":null;
+            if(uncertainSince<0)uncertainSince=now;
+            return "LOST";
         }
     }
     [DllImport("user32.dll")] static extern bool SetProcessDpiAwarenessContext(IntPtr mode);
@@ -130,11 +150,20 @@ internal static class PlayerProbe {
         resized.Add("videoContainer",second);resized.Add("streamQualityIndicator",new Rect(2900,60,237,25));
         resized.Add("videoControls",new Rect(565,48,2656,2039));
         if(resized.Match(new Rect(0,0,3221,2088))!="FOUND 567 230 2652 1495 3221 2088")return 30;
-        var warm=new Startup();
-        if(warm.Next("A")!=null||warm.Next("NONE")!=null||warm.Next("B")!=null||
-            warm.Next("B")!="B"||warm.Next("NONE")!="NONE")return 31;
-        warm=new Startup();
-        for(int trial=0;trial<5;trial++)if(warm.Next("NONE")!=(trial==4?"NONE":null))return 32;
+        var warm=new Tracking();
+        if(warm.Next("A",0)!=null||warm.Next("NONE",300)!=null||warm.Next("B",600)!=null||
+            warm.Next("B",900)!="B"||warm.Next("NONE",1200)!="LOST"||
+            warm.Next("B",1500)!="LOST"||warm.Next("B",1800)!="B")return 31;
+        if(warm.Next("C",2100)!="LOST"||warm.Next("C",2400)!="C"||
+            warm.Next("MINIMIZED",2700)!="MINIMIZED"||warm.Next("MINIMIZED",121000)!="MINIMIZED"||
+            warm.Next("C",121300)!="LOST"||warm.Next("C",121600)!="C")return 32;
+        if(warm.Next("NONE",122000)!="LOST"||warm.Next("C",128800)!="LOST"||
+            warm.Next("C",129000)!="NONE")return 33;
+        warm=new Tracking();
+        for(int trial=0;trial<7;trial++)if(warm.Next("NONE",trial*300)!=(trial==6?"NONE":null))return 34;
+        warm=new Tracking();
+        warm.Next("A",0);warm.Next("A",300);
+        if(warm.Next("MINIMIZED",900)!="MINIMIZED"||warm.Next("MINIMIZED",120900)!="NONE")return 35;
         return 0;
     }
     static void Emit(string data) {Console.WriteLine(data); Console.Out.Flush();}
@@ -160,14 +189,25 @@ internal static class PlayerProbe {
             });
             lifetime.IsBackground=true;lifetime.Start();
         }
-        var root=AutomationElement.FromHandle(h);
-        var startup=new Startup();
+        AutomationElement root=null;
+        var tracking=new Tracking();
+        var elapsed=Stopwatch.StartNew();
         int count=0;
         do {
             var timer=Stopwatch.StartNew();
-            string result=Read(h,pid,root);
-            if(follow && timer.ElapsedMilliseconds>1250)result="NONE";
-            if(follow)result=startup.Next(result);
+            if(!PlayerWindows.SameWindow(h,pid)){Emit("NONE");return;}
+            string result="NONE";
+            if(follow && PlayerWindows.IsIconic(h)) {
+                root=null;result="MINIMIZED";
+            } else {
+                try {
+                    if(root==null)root=AutomationElement.FromHandle(h);
+                    result=Read(h,pid,root);
+                }catch(ElementNotAvailableException){}catch(COMException){}catch(InvalidOperationException){}
+                if(follow && timer.ElapsedMilliseconds>1250)result="NONE";
+                if(result=="NONE")root=null;
+            }
+            if(follow)result=tracking.Next(result,elapsed.ElapsedMilliseconds);
             if(result!=null)Emit(result);
             if(diagnostic){if(++count>=8)return;}
             else if(result=="NONE"||!follow)return;

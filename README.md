@@ -1,4 +1,4 @@
-# Discord Voice 0.5.0 source
+# Discord Voice 0.6.0 source
 
 Normal use needs the supplied files, Discord Desktop, iCUE and Node.js 22 or newer. **Setup.md** in the parent folder covers installation. The editable widget and artwork are under **widget**. The signed-in Discord account and user configuration are not needed for any of these tests.
 
@@ -22,7 +22,7 @@ Copy-Item -LiteralPath picker\StreamMirror.exe,picker\PlayerProbe.exe,capture\St
 
 ## Verify
 
-The browser checks use Google Chrome and synthetic call data. The loopback test replaces the companion URL with an ephemeral port, supplies a fake source and verifies actual rendered pixels. The two native synthetic tests each create and capture only their own disposable colored panel. They do not open Discord or accept a window handle.
+The browser checks use Google Chrome and synthetic call data. The loopback test replaces the companion URL with an ephemeral port, supplies a fake source and verifies actual rendered pixels. The native synthetic tests create their own disposable windows. They do not open Discord or accept a capture target from the command line.
 
 ~~~powershell
 node --test deck.test.cjs local/bridge.test.cjs local/rpc.test.cjs
@@ -32,16 +32,24 @@ node integration.cjs ../Discord-Voice-Preview.html
 .\picker\PlayerProbe.exe --self-test
 .\capture\SelfTest.exe --synthetic
 .\picker\MirrorFixture.exe --synthetic
+.\testbackground\build.ps1
+.\testbackground\BackgroundTest.exe
 ~~~
+
+With a connected landscape EDGE in extended display mode, run `.\testbackground\test-park.ps1 -RunSynthetic` to check actual placement, cropped frame colors while a separate window is minimized, saved area reuse and restoration. It creates two disposable windows and captures only the one it parks.
 
 ## Data flow
 
 **Focused player.** On an explicit Find playing stream request, the widget sends X-Mirror-Mode set to detect on the start request only. The Windows helper filters for Discord installations and launches PlayerProbe using a local handle. The probe reads visible group classes and bounds through UI Automation. It requires the focused video frame, video container, controls and stream quality indicator to agree. A unique target and two consistent readings are required at startup. This heuristic depends on the current desktop UI and can fail after a Discord update.
 
-The detector uses physical pixels relative to the DWM extended frame, verifies the dimensions against Windows Graphics Capture and sends confirmed crop coordinates over redirected pipes. Pending images are held in memory until another sample agrees. A layout change discards unconfirmed frames. Missing or stale metadata ends the stream. A new request is required after window size changes. The test fixture uses its own simulated player metadata. It never starts the live probe.
+The detector uses physical pixels relative to the DWM extended frame, verifies the dimensions against Windows Graphics Capture and sends confirmed crop coordinates over redirected pipes. Pending images are held in memory until another sample agrees. A layout change discards unconfirmed frames. Once live, the helper signals WAITING on a brief loss and PAUSED when minimized. It clears queued video and ends the capture session while waiting for validation of the same window. It can restart after a resize at the same DPI. The probe allows seven seconds for a temporary loss and two minutes for minimization. The test fixture uses simulated player metadata. It never starts the live probe.
+
+**Send behind.** A paired POST to /watch/behind needs the current mirror ID and a delivered frame. The bridge sends the fixed command BEHIND on the existing child’s input pipe. The capture worker rechecks the session, process and selected window before lowering it without activation. If minimized, it tries to restore it in the background. The caller receives success only on a native acknowledgment. The command cannot address another window.
+
+**Park behind iCUE.** The local picker offers this option for one extended, landscape XENEON EDGE. EdgeParking looks up the active monitor name, source and physical bounds. It rejects cloned displays and checks the selected window before moving it to the bottom of the window stack. Only the approved Discord window is captured. The lease restores the previous rectangle on normal teardown if the target is still valid and stationary. Closing the command pipe stops the helper before a delayed force-exit fallback. No window coordinates or handles are accepted from HTTP. Saved crop records use version 1 for ordinary areas and version 2 for an explicit parking choice with the original size and DPI. Reuse checks for exactly one match, a second verified window from the same process and matching pre-placement geometry. Cropping requires independent confirmation of the final window, DPI and WGC frame size.
 
 The tray supplies settings to the Node child over redirected pipes. A paired widget begins a mirror session with a new per-view ID. On a manual request the user chooses a Discord window, previews it, then opts into saving a crop. On Show in widget the picker sends the result and JPEG frames through its pipe. The bridge retains the newest pending frame. The authenticated widget fetches and decodes one image at a time into a canvas.
 
 **Remembered areas.** A current widget uses X-Mirror-Area on the start request with the value new for a manual selection or the saved Windows-protected record to try reuse. Older widgets use the manual path. The bridge supplies a context derived from the pairing and active channel over stdin. The picker protects crop metadata with Windows DPAPI for the current user. It can return an opaque record or clear it on the first delivered frame. The widget stores up to ten records by channel in local storage. On another Watch tap, a unique matching window with the required dimensions, DPI and identity can go straight to the saved crop. Ambiguous, stale and unrecognized sources fall back to manual selection. The helper does not determine who is playing in the rectangle.
 
-The frame endpoint accepts the pairing key and session ID in headers. The app never puts them in a URL. On pause the bridge clears the pending image and the widget clears its canvas. The mirror ends on stop, lost ownership, source closure, substantive title or size changes, call changes, inactivity or companion exit. The widget uses its normal loopback permission. No display capture permission, external media server or FFmpeg is needed.
+The frame endpoint accepts the pairing key and session ID in headers. The app never puts them in a URL. On pause the bridge clears the pending image and the widget clears its canvas. The mirror ends on stop, lost ownership, source closure, substantive title changes, manual crop size changes, call changes, inactivity or companion exit. The widget uses its normal loopback permission. No display capture permission, external media server or FFmpeg is needed.

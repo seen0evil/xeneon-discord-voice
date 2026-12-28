@@ -1,4 +1,5 @@
 using System;
+using System.Diagnostics;
 using System.Drawing;
 using System.Drawing.Imaging;
 using System.IO;
@@ -10,8 +11,8 @@ using System.Windows.Forms;
 
 [assembly:AssemblyTitle("Discord Voice · Stream Mirror")]
 [assembly:AssemblyDescription("Mirror a selected Discord window in your XENEON EDGE widget")]
-[assembly:AssemblyVersion("0.5.0.0")]
-[assembly:AssemblyFileVersion("0.5.0.0")]
+[assembly:AssemblyVersion("0.6.0.0")]
+[assembly:AssemblyFileVersion("0.6.0.0")]
 
 sealed class CropView : Control {
     Bitmap frame;
@@ -99,7 +100,10 @@ sealed class Picker : Form {
     readonly Label headline,hint,caption,note,step;
     readonly TextWriter output;
     readonly AreaRequest areaRequest;
-    readonly CheckBox remember;
+    readonly CheckBox remember,park;
+    EdgeParking placement;
+    Size beforePark;
+    int beforeDpi;
     MirrorSession session;
     bool goingBack,quitting,live,saveFailed;
     string reason="cancelled";
@@ -157,13 +161,16 @@ sealed class Picker : Form {
         list.BackColor=Card;list.ForeColor=White;
         list.ItemHeight=U(61);list.AccessibleName="Discord desktop windows";
         list.DrawItem+=DrawWindow;
-        list.SelectedIndexChanged+=delegate{if(session==null)RefreshChoice();};
+        list.SelectedIndexChanged+=delegate{if(session==null){park.Checked=false;RefreshChoice();}};
         Place(preview,26,156,652,310);preview.Changed+=UpdateButtons;
         note=TextAt("",27,474,650,48,14,false,Muted);
         back=Key("Cancel",26,530,136,44,false,Back);
         remember=Place(new CheckBox{Text="Remember this area",Visible=false,Checked=false,Cursor=Cursors.Hand,
             Font=Face(14,true),ForeColor=White,FlatStyle=FlatStyle.Standard},184,530,254,44);
         remember.CheckedChanged+=delegate{saveFailed=false;UpdateButtons();};
+        park=Place(new CheckBox{Text="Park behind iCUE",Visible=false,Checked=false,Cursor=Cursors.Hand,
+            Font=Face(14,true),ForeColor=White,FlatStyle=FlatStyle.Standard},184,530,254,44);
+        park.CheckedChanged+=delegate{if(session==null)RefreshChoice();};
         next=Key("Preview window",451,530,227,44,true,Advance);
         timer.Tick+=delegate{
             if(session==null || live)return;
@@ -204,28 +211,61 @@ sealed class Picker : Form {
         extra.Text="Refresh";extra.Enabled=true;
         back.Text="Cancel";next.Text="Preview window";
         list.Visible=true;preview.Visible=false;remember.Visible=false;remember.Checked=false;
+        park.Checked=false;park.Visible=areaRequest!=null && EdgeParking.Available();
         list.Items.Clear();
-        foreach(var window in WindowSource.Find(areaRequest!=null))list.Items.Add(window);
+        foreach(var window in WindowSource.Find(true))list.Items.Add(window);
         list.SelectedIndex=list.Items.Count==1?0:-1;
         RefreshChoice();
     }
     void RefreshChoice() {
         var w=list.SelectedItem as WindowSource;
         next.Enabled=w!=null && !w.Minimized;
+        park.Enabled=park.Visible && next.Enabled && w.Fingerprint!=null && EdgeParking.Eligible(w.Handle,w.Pid);
+        next.Text=park.Checked?"Park and preview":"Preview window";
+        if(park.Checked && !park.Enabled)next.Enabled=false;
         note.ForeColor=Muted;
         if(list.Items.Count==0)note.Text="No Discord window found. Open the Discord desktop app, then select Refresh.";
         else if(w==null)note.Text="Select a window above. You can check the picture and crop it before it appears in the widget.";
         else if(w.Minimized)note.Text="Restore the Discord window, then select Refresh.";
+        else if(park.Visible && !park.Enabled)note.Text="For parking, select a verified Discord pop-out. Turn off Stay On Top and exit full screen or maximized mode, then refresh.";
+        else if(park.Checked)note.Text="Check that you selected the pop-out. It moves behind the widgets and returns on Stop. It may show if you hide iCUE.";
+        else if(park.Visible)note.Text="Using a pop-out? Turn off Stay On Top and check Park behind iCUE to keep it on the EDGE under the widgets.";
         else note.Text="Preview stays on this PC. The widget only receives video after you choose Show in widget.";
+    }
+    // Placement is opt-in in the local window picker. No remote coordinates,
+    // HWND or title are accepted. Recheck the exact chosen window before moving.
+    static EdgeParking ParkSelected(WindowSource w) {
+        if(w==null || w.Fingerprint==null || !EdgeParking.Eligible(w.Handle,w.Pid))return null;
+        try {
+            using(var process=Process.GetProcessById(w.Pid)) {
+                if(w.Check(process)!=null)return null;
+                return EdgeParking.TryPark(w.Handle,w.Pid);
+            }
+        }catch(Exception){return null;}
+    }
+    void ReturnWindow() {
+        if(placement!=null){placement.Dispose();placement=null;}
+        beforePark=Size.Empty;beforeDpi=0;
     }
     void Advance() {
         if(session==null) {
             var w=list.SelectedItem as WindowSource;
             if(w==null || w.Minimized){RefreshChoice();return;}
+            if(park.Visible && park.Checked) {
+                beforePark=w.WindowSize;beforeDpi=w.WindowDpi;
+                placement=ParkSelected(w);
+                if(placement==null) {
+                    ReturnWindow();park.Checked=false;
+                    note.Text="Could not park this window. Unpin and restore the pop-out, then refresh. You can also preview it on this monitor.";
+                    note.ForeColor=Color.FromArgb(255,204,161);
+                    return;
+                }
+            }
             step.Text="2  OF  2";headline.Text="Check the picture";
             hint.Text="Drag across the video to crop it, or leave the full window visible.";
             caption.Text=w.Title;
-            list.Visible=false;preview.Visible=true;
+            list.Visible=false;preview.Visible=true;park.Visible=false;
+            if(placement!=null)hint.Text="Pop-out on the EDGE. Drag over just the video to save a crop. Back returns the window.";
             saveFailed=false;remember.Checked=false;remember.Visible=areaRequest!=null;
             back.Text="Back";next.Text="Show in widget";extra.Text="Reset crop";
             session=new MirrorSession(w,output,delegate(string result){
@@ -234,7 +274,7 @@ sealed class Picker : Form {
             UpdateButtons();timer.Start();session.Start();return;
         }
         if(!preview.Ready || session.Paused || goingBack || live)return;
-        if(!session.Publish(preview.Crop,areaRequest,remember.Checked)) {
+        if(!session.Publish(preview.Crop,areaRequest,remember.Checked,beforePark,beforeDpi)) {
             saveFailed=true;UpdateButtons();return;
         }
         live=true;timer.Stop();
@@ -251,6 +291,7 @@ sealed class Picker : Form {
         note.ForeColor=Color.FromArgb(255,204,161);
         note.Text=session.Paused?"Restore the Discord window to continue.":
             saveFailed?"Windows could not save this area. Uncheck Remember this area to show it once.":
+            remember.Checked && placement!=null?"Future Watch taps can move this matching window behind iCUE again. Anything in the crop, including messages, will appear in the widget.":
             remember.Checked?"Future Watch taps in this channel will show whatever is in this area, including private messages. Audio stays in Discord.":
             areaRequest!=null && preview.Ready && !session.CanRemember?"This window cannot be verified for reuse. You can show it once. Anything visible in the selected area will appear in the widget.":
             areaRequest!=null && !eligible?"Drag to crop before remembering an area. Anything in the picture, including private messages, will appear in the widget.":
@@ -264,6 +305,7 @@ sealed class Picker : Form {
     }
     void Finished(string result) {
         timer.Stop();session=null;preview.SetFrame(null,Size.Empty);
+        ReturnWindow();
         if(goingBack && !quitting) {
             goingBack=false;Enabled=true;Scan();return;
         }
@@ -274,7 +316,7 @@ sealed class Picker : Form {
         try {BeginInvoke(action);} catch(InvalidOperationException){}
     }
     protected override void Dispose(bool disposing) {
-        if(disposing)timer.Dispose();
+        if(disposing){timer.Dispose();ReturnWindow();}
         base.Dispose(disposing);
     }
     static int Test() {
@@ -302,22 +344,28 @@ sealed class Picker : Form {
                 if(scaled.Size!=new Size(960,540))return 10;
         }
         int areaResult=AreaTests.Run();
-        return areaResult==0?Detection.Test():areaResult;
+        if(areaResult!=0)return areaResult;
+        int edgeResult=EdgeParking.Test();
+        return edgeResult==0?Detection.Test():edgeResult;
     }
-    // A successful repeat never constructs, activates, or moves a form. All
-    // mismatches before the first published frame return to manual selection.
+    // Only a saved parking opt-in can reposition a matching pop-out on reuse.
+    // A validation failure returns to the local picker without sending a frame.
     static string TryReuse(AreaRequest request,TextWriter output,ManualResetEventSlim gone) {
         if(request==null || request.Saved==null)return null;
-        var source=request.Saved.Select(WindowSource.Find(true));
+        var candidates=WindowSource.Find(true);
+        var source=request.Saved.Parked?request.Saved.SelectBeforePark(candidates):request.Saved.Select(candidates);
         if(source==null || gone.IsSet)return null;
-        using(var finished=new ManualResetEventSlim()) {
-            string reason=null;
-            var running=new MirrorSession(source,output,delegate(string result){reason=result;finished.Set();},request.Saved);
-            running.Start();
-            if(WaitHandle.WaitAny(new[]{finished.WaitHandle,gone.WaitHandle})==1) {
-                running.Stop();finished.Wait();
+        using(var lease=request.Saved.Parked?ParkSelected(source):null) {
+            if((request.Saved.Parked && lease==null) || gone.IsSet)return null;
+            using(var finished=new ManualResetEventSlim()) {
+                string reason=null;
+                var running=new MirrorSession(source,output,delegate(string result){reason=result;finished.Set();},request.Saved);
+                running.Start();
+                if(WaitHandle.WaitAny(new[]{finished.WaitHandle,gone.WaitHandle})==1) {
+                    running.Stop();finished.Wait();
+                }
+                return gone.IsSet?"cancelled":running.Sent?reason:null;
             }
-            return gone.IsSet?"cancelled":running.Sent?reason:null;
         }
     }
     static string Run(TextWriter output,bool areaMode,bool detectMode) {
@@ -326,7 +374,18 @@ sealed class Picker : Form {
         if(areaMode && request==null)return "cancelled";
         var gone=new ManualResetEventSlim();
         var parent=new Thread(new ThreadStart(delegate{
-            try {while(input.ReadByte()!=-1){}}
+            try {
+                // The first area request has already been consumed. Only accept
+                // a complete, fixed command, never an argument or a target.
+                int b;
+                var line=new StringBuilder(8);
+                while((b=input.ReadByte())>=0) {
+                    if(b=='\n') {
+                        if(line.ToString()=="BEHIND" || line.ToString()=="BEHIND\r")MirrorSession.RequestBehind();
+                        line.Clear();
+                    } else if(line.Length<8)line.Append((char)b);
+                }
+            }
             catch(IOException){}
             gone.Set();
             // Allow normal teardown, even if a native call is slow or stdout stalls.

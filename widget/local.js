@@ -101,28 +101,68 @@ window.callLink = (() => {
       signal:AbortSignal.any([session.controller.signal,AbortSignal.timeout(timeout)])
     });
   }
+  function mirrorMessage(session,json) {
+    const raw=typeof json?.error==='string'?json.error.trim():'';
+    const secrets=[session.area,session.received,...Object.values(session.headers)];
+    return secrets.some(secret=>secret && raw.includes(secret))?'':raw.slice(0,160);
+  }
   async function mirrorError(session,response) {
     const json=await response.json().catch(()=>null);
     if(mirror!==session) return;
-    const raw=typeof json?.error==='string'?json.error.trim():'';
-    const secrets=[session.area,session.received,...Object.values(session.headers)];
-    const message=secrets.some(secret=>secret && raw.includes(secret))?'':raw.slice(0,160);
+    const message=mirrorMessage(session,json);
     stopMirror(message || (response.status===404?updateHint:'The local stream ended. Choose a window to try again.'),
       response.status!==410 && response.status!==409);
   }
+  function canBehind() {
+    return !!(mirror?.hasFrame && mirror.supportsBehind && !mirror.stateFailures &&
+      current?.mirrorBehind===true && current?.channel?.id===mirror.channel);
+  }
+  // Window placement is an explicit user action. A rejection must never tear
+  // down an otherwise healthy preview or trigger another placement request.
+  async function behind() {
+    if(!canBehind() || mirror.behindBusy) return null;
+    const session=mirror;
+    session.behindBusy=true;
+    try {
+      const response=await mirrorFetch(session,'watch/behind',4500);
+      const json=await response.json().catch(()=>null);
+      if(mirror!==session) return null;
+      if(response.status===200 && json?.status==='behind') return 'Discord is behind your other windows.';
+      return mirrorMessage(session,json) || 'Couldn’t move Discord behind your game. Restore the window manually.';
+    } catch {
+      return mirror===session?'Couldn’t reach Discord Voice. Restore the window manually.':null;
+    } finally { session.behindBusy=false; }
+  }
+  function retryFrame(session) {
+    if(mirror!==session) return;
+    session.lastFrame=0;
+    session.status('searching');
+    session.misses=(session.misses || 0)+1;
+    if(session.misses>4) return stopMirror('Video interrupted. Bring Discord back and try again.');
+    session.timer=setTimeout(()=>nextFrame(session),Math.min(900,180*session.misses));
+  }
   async function nextFrame(session) {
     if(mirror!==session) return;
+    // If a call-state request was lost, wait for a fresh channel check before
+    // consuming any more private video. A confirmed channel change stops it.
+    if(session.stateFailures) {
+      session.timer=setTimeout(()=>nextFrame(session),250);
+      return;
+    }
     const start=performance.now();
+    let cadence=100;
     try {
-      const response=await mirrorFetch(session,'frame',4000);
+      const response=await mirrorFetch(session,'frame',2200);
       if(mirror!==session) return;
+      if(session.stateFailures) return retryFrame(session);
       if(response.status===204) {
         const state=response.headers.get('X-Mirror-State');
-        if(state==='choosing' || state==='paused' || state==='matching') {
+        if(['choosing','paused','matching','searching'].includes(state)) {
           if(state==='choosing') session.manual=true;
+          cadence=state==='paused'?350:state==='choosing'?210:155;
           session.lastFrame=0;
           session.status(session.detect && state==='choosing'?'matching':state);
-        } else if(!session.lastFrame || start-session.lastFrame>3000) session.status('waiting');
+        } else if(state!=='live' || !session.lastFrame || start-session.lastFrame>2600) session.status('waiting');
       } else if(response.status===200 && /^image\/jpeg(?:;|$)/i.test(response.headers.get('Content-Type')||'')) {
         // Pass in-memory bytes straight to the decoder. No blob URLs or data URLs.
         const jpeg=await response.blob();
@@ -131,6 +171,8 @@ window.callLink = (() => {
         const bitmap=await createImageBitmap(jpeg);
         try {
           if(mirror!==session) return;
+          if(session.stateFailures) return retryFrame(session);
+          session.hasFrame=true;
           session.frame(bitmap);
           session.lastFrame=performance.now();
           if(session.supportsAreas && !session.saved && mirror===session) {
@@ -146,14 +188,17 @@ window.callLink = (() => {
             }
           }
         } finally { bitmap.close(); }
+      } else if(response.status>=500) {
+        return retryFrame(session);
       } else {
         await mirrorError(session,response);
         return;
       }
       // Only schedule a new request once the preceding image is decoded and painted.
-      if(mirror===session) session.timer=setTimeout(()=>nextFrame(session),Math.max(0,100-(performance.now()-start)));
+      session.misses=0;
+      if(mirror===session) session.timer=setTimeout(()=>nextFrame(session),Math.max(0,cadence-(performance.now()-start)));
     } catch {
-      if(mirror===session) stopMirror('Video interrupted. Check Discord Voice on your PC and try again.');
+      retryFrame(session);
     }
   }
   async function watch({status,frame,ended,area='',detect=false,remember=()=>{}}) {
@@ -172,6 +217,7 @@ window.callLink = (() => {
       if(!fresh.connected || fresh.channel?.id!==session.channel) return stopMirror('The active call changed.');
       if(fresh.mirror!==true) return stopMirror(updateHint);
       if(detect && (current?.mirrorDetect!==true || fresh.mirrorDetect!==true)) return stopMirror(detectHint);
+      session.supportsBehind=current?.mirrorBehind===true && fresh.mirrorBehind===true;
       session.supportsAreas=!detect && current?.mirrorArea===true && fresh.mirrorArea===true;
       if(area && (!session.supportsAreas || !validArea(area))) {
         return stopMirror('Saved areas need Discord Voice 0.4.0 or later. Choose a window manually.');
@@ -214,13 +260,14 @@ window.callLink = (() => {
   function publish(data) {
     if(mirror && (data.channel?.id!==mirror.channel || data.mirror!==true ||
         (mirror.detect && data.mirrorDetect!==true))) stopMirror();
+    if(mirror) mirror.stateFailures=0;
     const json=JSON.stringify(data);
     if(latest!==json) {latest=json;current=data;onChange(data);}
   }
   async function hit(path) {
     const res=await fetch(endpoint+path,{method:path==='state'?'GET':'POST',
       headers:{'X-Voice-Key':key},credentials:'omit',cache:'no-store',redirect:'error',
-      referrerPolicy:'no-referrer',signal:AbortSignal.timeout(path==='state'?3000:8500)});
+      referrerPolicy:'no-referrer',signal:AbortSignal.timeout(path==='state'?(mirror?2200:3000):8500)});
     if(res.status===401 || res.status===403) return {connected:false,message:'Pairing key rejected. Open Settings to pair again or check your iCUE key.'};
     if(!res.ok) throw new Error('Companion unavailable');
     const json=await res.json(), data=clean(json);
@@ -228,6 +275,7 @@ window.callLink = (() => {
       data.mirror=path==='state'?json.mirror===true:current?.mirror===true;
       data.mirrorArea=data.mirror && (path==='state'?json.mirrorArea===true:current?.mirrorArea===true);
       data.mirrorDetect=data.mirror && (path==='state'?json.mirrorDetect===true:current?.mirrorDetect===true);
+      data.mirrorBehind=data.mirror && (path==='state'?json.mirrorBehind===true:current?.mirrorBehind===true);
     }
     return data;
   }
@@ -238,9 +286,15 @@ window.callLink = (() => {
       const data=await hit('state');
       if(id===generation && emit===ticket) publish(data);
     } catch {
-      if(id===generation && emit===ticket) publish({connected:false,message:'Start Discord Voice on this PC and allow local access in iCUE.'});
+      if(id===generation && emit===ticket) {
+        if(mirror?.started && (mirror.stateFailures || 0)<2) {
+          mirror.stateFailures=(mirror.stateFailures || 0)+1;
+          mirror.lastFrame=0;
+          mirror.status('searching');
+        } else publish({connected:false,message:'Start Discord Voice on this PC and allow local access in iCUE.'});
+      }
     } finally {
-      if(id===generation && emit===ticket) timer=setTimeout(poll,current?.connected?800:4000);
+      if(id===generation && emit===ticket) timer=setTimeout(poll,mirror?.stateFailures?350:current?.connected?800:4000);
     }
   }
   function start(value,callback) {
@@ -259,5 +313,5 @@ window.callLink = (() => {
     } catch {return false;}
     finally {if(id===generation) {busy=false;timer=setTimeout(poll,200);}}
   }
-  return Object.freeze({start,stop,send,valid,pair,cancelPair,watch,stopMirror,validArea});
+  return Object.freeze({start,stop,send,valid,pair,cancelPair,watch,stopMirror,validArea,canBehind,behind});
 })();

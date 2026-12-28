@@ -242,11 +242,15 @@ dialog ol{padding-left:2.6rem;line-height:1.85}
 .watchMethods button{flex:1 1 auto;min-width:0;padding-inline:1.25rem;white-space:nowrap}
 .watchMethods .secondary{background:#3d3d54;box-shadow:inset 0 0 0 1px #ffffff0e}
 .watchMethods .primary{background:#6564ef;box-shadow:inset 0 1px 0 #ffffff32}
+.behindHint{display:flex;align-items:center;gap:1rem;margin-top:1.55rem;line-height:1.4;font-size:1.56rem}
+.behindHint svg{color:#bdb9ff;width:2.25rem;height:2.25rem}
+.behindHint strong{color:#e2dfff;font-weight:650}
 @media(min-aspect-ratio:8/5){
   #sheet:has(.watchMethods){width:min(96rem,95vw)}
   .watchMethods{grid-template-columns:repeat(2,minmax(0,1fr));gap:1.65rem}
   .watchMethods>section{gap:1.45rem}
   .watchMethods button{font-size:1.65rem}
+  .behindHint{margin-top:1.2rem}
 }
 .areaHint strong{color:#d3d1ff;font-weight:650}
 #areaOptions{width:auto;min-height:4.2rem;border-radius:1.2rem;margin-right:0;padding:0 1rem 0 1.25rem;gap:.35rem;background:#323155;color:#d3d0ff;font-size:1.5rem;font-weight:640;white-space:nowrap}
@@ -261,14 +265,22 @@ dialog ol{padding-left:2.6rem;line-height:1.85}
 #mirrorViewport:active{transform:none;filter:none}
 #mirrorCanvas{position:absolute;inset:0;width:100%;height:100%;object-fit:contain;display:none}
 #mirrorPlayer[data-state=live] #mirrorCanvas{display:block;background:#090910}
+#mirrorPlayer[data-state=searching] #mirrorViewport{background:#222235}
+#mirrorPlayer[data-state=searching] #mirrorMessage{animation:recoverVideo .28s ease-out both}
+@keyframes recoverVideo{from{opacity:0}to{opacity:1}}
 #mirrorMessage{display:flex;flex-direction:column;align-items:center;max-width:35rem;padding:1rem 1.8rem;color:#d3d3e5;gap:.8rem;font-size:1.6rem;line-height:1.36}
 #mirrorMessage strong{font-size:1.95rem;line-height:1.25;letter-spacing:-.04rem;color:#fff}
+#mirrorStatus{text-wrap:balance}
 #mirrorGlyph{display:grid;place-items:center;width:5.8rem;height:5.8rem;border-radius:1.8rem;background:#ffffff0e;margin-bottom:.5rem}
 #mirrorGlyph svg{width:3.3rem;height:3.3rem;color:#bab8ff}
 #mirrorTools{position:absolute;bottom:calc(100% + .75rem);right:0;display:flex;align-items:center;gap:.8rem;pointer-events:none}
 #mirrorTools button,#mirrorFlag{height:4.2rem;border-radius:1.15rem;font-size:1.53rem;font-weight:650;gap:.48rem}
 #mirrorTools button{pointer-events:auto}
 #mirrorTools button svg{width:2rem;height:2rem;stroke-width:2.3}
+#mirrorBehind{background:#38365e;color:#dedbff;min-width:4.2rem;padding:0 1rem}
+#mirrorBehind svg{width:2.25rem;height:2.25rem;stroke-width:1.9}
+#mirrorBehind:disabled{opacity:.65;cursor:progress}
+#mirrorPlayer[data-state=paused] #mirrorBehind{background:#5957d8;color:#fff}
 #mirrorExpand{background:#2c2c40;width:4.2rem;color:#ededff}
 #mirrorStop{background:#4c293b;color:#ffb1bc;padding:0 1.25rem 0 .85rem}
 #mirrorFlag{display:none;align-items:center;margin-right:auto;padding:0 1.3rem}
@@ -277,17 +289,26 @@ dialog ol{padding-left:2.6rem;line-height:1.85}
 #mirrorPlayer.expanded #mirrorTools{inset:1.8rem 1.8rem auto}
 #mirrorPlayer.expanded #mirrorTools button,#mirrorPlayer.expanded #mirrorFlag{height:5.1rem;background:#12121ee8;box-shadow:inset 0 0 0 1px #ffffff2c;backdrop-filter:blur(8px);font-size:1.7rem}
 #mirrorPlayer.expanded #mirrorFlag{display:flex}
+#mirrorPlayer.expanded #mirrorBehind{padding-inline:1.45rem;gap:.8rem}
+#panel:has(#mirrorPlayer.expanded) #notice{z-index:9;bottom:5%;max-width:90%}
 #mirrorPlayer.expanded #mirrorExpand{width:5.1rem}
 #mirrorPlayer.expanded #mirrorStop{background:#4b1b2ded;color:#ffdde2;padding-inline:1.6rem}
 #mirrorPlayer.expanded #mirrorMessage{font-size:1.9rem;max-width:54rem}
 #mirrorPlayer.expanded #mirrorMessage strong{font-size:2.65rem}
 #mirrorPlayer[data-state=live] #mirrorFlag:before,#streams:has([data-state=live]) #streamHead:before{content:"";display:inline-block;width:.95rem;height:.95rem;background:#ff4f73;border-radius:50%;margin-right:.55rem}
+/* Short or narrow inline players use the window icon. When paused the
+   restore action takes the heading space so its full label stays visible. */
+@media(min-aspect-ratio:8/5),(max-aspect-ratio:1/1){
+  #mirrorPlayer:not(.expanded):not([data-state=paused]) #behindLabel{display:none}
+  #streams:has(#mirrorPlayer[data-state=paused] #mirrorBehind:not([hidden])) #streamHead{visibility:hidden}
+}
 @media(min-aspect-ratio:8/5) and (aspect-ratio < 3/1){
   #areaOptions{min-height:3.55rem;font-size:1.45rem;padding-inline:1rem .7rem}
   #sheet:has(.areaHint) .watchIntro{margin:.1rem 0 1rem}
   #sheet:has(.areaHint) .areaHint{margin-top:.45rem}
   #mirrorTools{bottom:calc(100% + .2rem);gap:.55rem}
   #mirrorTools button{height:3.6rem}
+  #mirrorBehind{min-width:3.8rem;padding-inline:.8rem}
   #mirrorExpand{width:3.8rem}
   #mirrorMessage{gap:.55rem;padding:.5rem 1rem}
   #mirrorGlyph{height:3.2rem;width:3.2rem;margin-bottom:.25rem;background:none}

@@ -101,7 +101,8 @@ function launch(filename, args) {
 // Return only the fields the voice panel needs. Nothing else from RPC is exposed.
 function snapshot({ channel, mute, deaf }) {
   return {
-    connected: true, mirror: true, mirrorArea: true, mirrorDetect: true, mute: Boolean(mute), deaf: Boolean(deaf),
+    connected: true, mirror: true, mirrorArea: true, mirrorDetect: true, mirrorBehind: true,
+    mute: Boolean(mute), deaf: Boolean(deaf),
     channel: !channel ? null : {
       id: String(channel.id), name: String(channel.name), guildId: channel.guildId ? String(channel.guildId) : null,
       users: channel.users.map(u => ({
@@ -191,7 +192,7 @@ function createBridge({ key, clientId, connect, runHelper = launch, openMirror, 
       return reply(401, offline('Check your pairing key.'));
     }
     const route = req.url;
-    if (route === '/watch' || route === '/watch/stop' || route === '/frame') {
+    if (route === '/watch' || route === '/watch/stop' || route === '/watch/behind' || route === '/frame') {
       if (!localOrigin(req.headers.origin)) return reply(403,{error:'Request denied.'});
       return mirror.request(req, res, reply, session && state.channel?.id);
     }

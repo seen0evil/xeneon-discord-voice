@@ -34,17 +34,49 @@ const matches = (id, entry) => !!entry && timingSafeEqual(Buffer.from(id,'hex'),
 // previews never enter this process. A newly approved window gets a new ID.
 function createMirror({key, time, emit, openMirror = launchMirror}) {
   let active = null, last = null;
+  function settle(m, ok) {
+    const pending=m.command;
+    if(!pending)return;
+    m.command=null;
+    time.cancel(pending.timer);
+    if(pending.reply) {
+      if(ok)pending.reply(200,{status:'behind'});
+      else pending.reply(409,{error:'Restore Discord, turn off Stay On Top, and switch to your game.'});
+    }
+  }
+  function behind(m,reply) {
+    if(!m.delivered || !['live','paused'].includes(m.state))return reply(409,{error:'Wait for the video to start.'});
+    if(m.command)return reply(409,{error:'A window request is already pending.'});
+    // One fixed command, sent only to the active picker on its inherited pipe.
+    // No HWND, PID, or other window selector can come from the widget.
+    const cmd=m.command={reply};
+    cmd.timer=time.after(()=>{
+      if(m.command!==cmd)return;
+      cmd.reply=null; // ignore a late acknowledgment until this command drains
+      reply(409,{error:'Discord did not respond. Restore it and switch to your game.'});
+    },2400);
+    try {m.child.stdin.write('BEHIND\n','ascii');}catch{settle(m,false);}
+  }
   function end(m, reason) {
     if (!m || m !== active) return;
     active = null;
+    settle(m,false);
     last = {id:m.id, reason:reasons.get(reason) || reasons.get('failed')};
     m.frame = null;
     m.approval = null;
     m.pending = '';
     time.cancel(m.idle);
     time.cancel(m.deadline);
-    try { m.child.stdin.destroy(); } catch {}
-    try { m.child.kill(); } catch {}
+    // A manual selection can own a parked pop-out. Closing its command pipe
+    // tells the picker to return that window. Invalidate the stream immediately
+    // above and allow bounded time for the native finally block to run.
+    if (m.useArea && !m.closed) {
+      m.shutdown=time.after(()=>{if(!m.closed)try{m.child.kill();}catch{}},2800);
+      try { m.child.stdin.end(); } catch { try { m.child.stdin.destroy(); } catch {} }
+    } else if (!m.closed) {
+      try { m.child.stdin.destroy(); } catch {}
+      try { m.child.kill(); } catch {}
+    }
     emit({type:'mirror', state:'off'});
   }
   function touch(m) {
@@ -58,6 +90,7 @@ function createMirror({key, time, emit, openMirror = launchMirror}) {
     emit({type:'mirror', state});
   }
   function line(m, s) {
+    if(s==='BEHIND ok' || s==='BEHIND denied')return settle(m,s==='BEHIND ok');
     if (s.startsWith('END ')) return end(m, m.detect && s==='END changed'?'lost':s.slice(4));
     if (m.useArea && (m.state === 'matching' || m.state === 'choosing')) {
       if (s === 'PICKING') {
@@ -71,9 +104,9 @@ function createMirror({key, time, emit, openMirror = launchMirror}) {
         return;
       }
     }
-    if (s === 'PAUSED') {
+    if (s === 'PAUSED' || s === 'WAITING') {
       m.frame = null;
-      update(m, 'paused');
+      update(m, s==='PAUSED'?'paused':'searching');
       return;
     }
     if (!s.startsWith('LIVE ')) return end(m,'failed');
@@ -99,7 +132,7 @@ function createMirror({key, time, emit, openMirror = launchMirror}) {
     catch { return reply(503,{error:reasons.get('missing')}); }
     const m = active = {id:Buffer.from(id, 'hex'),child,channelId,useArea,detect,frame:null,pending:''};
     child.once('error', () => end(m,'missing'));
-    child.once('close', () => end(m,'closed'));
+    child.once('close', () => {m.closed=true;time.cancel(m.shutdown);end(m,'closed');});
     child.stdout.on('error', () => end(m,'failed'));
     child.stdin.on('error', () => end(m,'failed'));
     child.stdout.setEncoding('ascii');
@@ -134,6 +167,7 @@ function createMirror({key, time, emit, openMirror = launchMirror}) {
     if (req.url === '/watch') return start(id,channelId,req.headers['x-mirror-area'],req.headers['x-mirror-mode'],reply);
     const m = active;
     if (!matches(id,m)) return reply(410,{error:matches(id,last) ? last.reason : reasons.get('stopped')});
+    if (req.url === '/watch/behind') return behind(m,reply);
     if (req.url === '/watch/stop') {
       end(m,'stopped');
       return reply(200,{status:'stopped'});
@@ -143,6 +177,7 @@ function createMirror({key, time, emit, openMirror = launchMirror}) {
     if (!m.frame) return reply(204);
     const frame = m.frame;
     m.frame = null;
+    m.delivered = true;
     if (m.approval) {
       res.setHeader('X-Mirror-Area',m.approval);
       m.approval = null;

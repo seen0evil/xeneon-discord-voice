@@ -12,9 +12,9 @@ using System.Threading;
 sealed class PlayerRegion {
     public readonly Size Frame;
     public readonly Rectangle Crop;
-    public readonly long Revision,Layout;
-    public PlayerRegion(Size frame,Rectangle crop,long revision,long layout) {
-        Frame=frame;Crop=crop;Revision=revision;Layout=layout;
+    public readonly long Revision,Layout,Segment;
+    public PlayerRegion(Size frame,Rectangle crop,long revision,long layout,long segment) {
+        Frame=frame;Crop=crop;Revision=revision;Layout=layout;Segment=segment;
     }
     public static bool Parse(string line,out Size frame,out Rectangle crop) {
         frame=Size.Empty;crop=Rectangle.Empty;
@@ -39,20 +39,43 @@ sealed class RegionFeed {
     readonly object gate=new object();
     readonly Stopwatch clock=Stopwatch.StartNew();
     PlayerRegion last;
-    long received;
+    long received,serial,segment,pauseStart;
+    string pause;
     bool ended;
+    public bool Ended {get{lock(gate){Expire(clock.ElapsedMilliseconds);return ended;}}}
+    public bool Minimized {get{lock(gate)return pause=="MINIMIZED";}}
+    public long Revision {get{lock(gate)return serial;}}
+    void Suspend(string state,long now) {
+        if(last!=null || state!=pause) {
+            segment++;
+            pauseStart=now;
+        }
+        last=null;pause=state;
+    }
+    void Expire(long now) {
+        if(ended || serial==0)return;
+        if(now-received>=7000 || (pause!=null && now-pauseStart>=(pause=="MINIMIZED"?122000:8000))) {
+            ended=true;last=null;
+        } else if(now-received>=MaxGapMs && last!=null)Suspend("LOST",now);
+    }
     public bool Accept(string line){return Accept(line,clock.ElapsedMilliseconds);}
     public bool Accept(string line,long now) {
         Size frame;Rectangle area;
         lock(gate) {
-            if(ended || !PlayerRegion.Parse(line,out frame,out area) ||
-               (last!=null && (last.Frame!=frame || now-received>=MaxGapMs))) {
-                ended=true;return false;
-            }
-            long id=last==null?1:last.Revision+1;
-            long layout=last!=null && last.Crop==area?last.Layout:id;
-            last=new PlayerRegion(frame,area,id,layout);
+            Expire(now);
+            if(ended)return false;
+            long id=++serial;
             received=now;
+            if(line=="LOST" || line=="MINIMIZED") {
+                Suspend(line,now);return true;
+            }
+            if(!PlayerRegion.Parse(line,out frame,out area)) {
+                ended=true;last=null;return false;
+            }
+            if(last!=null && last.Frame!=frame)Suspend("LOST",now);
+            long layout=last!=null && last.Crop==area?last.Layout:id;
+            last=new PlayerRegion(frame,area,id,layout,segment);
+            pause=null;
             return true;
         }
     }
@@ -60,7 +83,7 @@ sealed class RegionFeed {
     public PlayerRegion Current {get{return Read(clock.ElapsedMilliseconds);}}
     public PlayerRegion Read(long now) {
         lock(gate) {
-            if(last!=null && now-received>=MaxGapMs)ended=true;
+            Expire(now);
             return ended?null:last;
         }
     }
@@ -120,8 +143,7 @@ sealed class ProbeChild : IDisposable {
                 return;
             }
             while(Feed.Accept(output.ReadLine())) {
-                answer=1;
-                first.Set();
+                if(Feed.Current!=null){answer=1;first.Set();}
             }
         } catch(Exception) {answer=-1;}
         finally {
@@ -203,11 +225,26 @@ static class Detection {
         feed.Accept(b,600);feed.Accept(a,900);
         if(queue.Take(feed.Read(901))!=null)return 56;
         feed.Accept(b,1200);
-        if(feed.Read(3199)==null || feed.Read(3200)!=null || feed.Accept(b,3320))return 57;
+        if(feed.Read(3199)==null || feed.Read(3200)!=null || !feed.Accept(b,3320))return 57;
         feed=new RegionFeed();feed.Accept(a,0);
         if(feed.Accept("NONE",100) || feed.Read(110)!=null || feed.Accept(a,300))return 58;
         feed=new RegionFeed();feed.Accept(a,0);
-        if(feed.Accept("FOUND 20 14 300 180 810 600",240) || feed.Read(300)!=null)return 59;
+        long old=feed.Read(0).Segment;
+        if(!feed.Accept("FOUND 20 14 300 180 810 600",240) || feed.Read(300).Segment==old)return 59;
+        foreach(string state in new[]{"LOST","MINIMIZED"}) {
+            feed=new RegionFeed();feed.Accept(a,0);
+            var start=feed.Read(5);queue.Store(start,"old");
+            if(!feed.Accept(state,200) || feed.Read(220)!=null)return 71;
+            if(!feed.Accept(a,700) || !feed.Accept(a,1000))return 72;
+            var fresh=feed.Read(1001);
+            if(fresh.Segment==start.Segment || fresh.Layout==start.Layout || queue.Take(fresh)!=null)return 73;
+            if(!feed.Accept(state,1300))return 74;
+            int limit=state=="LOST"?8000:122000;
+            for(int i=1000;i<limit;i+=1000)if(!feed.Accept(state,1300+i))return 75;
+            if(feed.Accept(a,1300+limit))return 76;
+        }
+        feed=new RegionFeed();feed.Accept(a,0);
+        if(feed.Read(2200)!=null || feed.Accept(a,7100))return 77;
         return 0;
     }
 }
