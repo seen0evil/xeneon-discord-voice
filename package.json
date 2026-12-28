@@ -1,6 +1,6 @@
 {
   "name": "xeneon-discord-voice",
-  "version": "0.7.0",
+  "version": "0.7.4",
   "private": true,
   "engines": { "node": ">=22" },
   "scripts": {

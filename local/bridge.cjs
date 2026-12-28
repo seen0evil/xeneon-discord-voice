@@ -88,6 +88,50 @@ function pairing(key, emit, time) {
   return { request, decide, close: finish };
 }
 
+// Match the finger on the EDGE. The 0.7.1–0.7.3 widgets named their requests
+// backwards: they sent "next" on a rightward drag and "previous" on a leftward
+// drag. Translate those old paths here so installed widgets can stay in place.
+const swipeRoutes = new Map([
+  ['/swipe/right', 'previous'], ['/swipe/left', 'next'],
+  ['/page/next', 'previous'], ['/page/previous', 'next']
+]);
+
+// The tray owns the opt-in and input mode. Only a fixed page direction, a
+// fresh request ID and a short deadline may reach the Windows process.
+function pageNavigation(emit, time, initial) {
+  let enabled = initial === true, current, nextAllowed = 0;
+  function finish(id, result) {
+    if (!current || current.id !== id) return;
+    const { timer, reply, expires } = current;
+    current = null;
+    time.cancel(timer);
+    if (time.now() >= expires) return reply(503);
+    if (result === 'sent') return reply(204);
+    if (result === 'disabled') return reply(409);
+    reply(result === 'busy' ? 429 : 503);
+  }
+  function setEnabled(value) {
+    enabled = value === true;
+    if (!enabled && current) finish(current.id, 'disabled');
+  }
+  function request(req, reply) {
+    if (req.method !== 'POST') return reply(405);
+    if (!localOrigin(req.headers.origin)) return reply(403);
+    if (req.headers['transfer-encoding'] !== undefined || (req.headers['content-length'] ?? '0') !== '0') {
+      return reply(400);
+    }
+    if (!enabled) return reply(409);
+    const now = time.now();
+    if (current || now < nextAllowed) return reply(429);
+    nextAllowed = now + 800;
+    const id = crypto.randomBytes(16).toString('hex'), expires = now + 1200;
+    const direction = swipeRoutes.get(req.url);
+    current = { id, expires, reply, timer: time.after(() => finish(id, 'unavailable'), 1200) };
+    emit({ type: 'page', direction, id, expires: String(expires) });
+  }
+  return { get enabled() { return enabled; }, request, finish, setEnabled };
+}
+
 function launch(filename, args) {
   return new Promise((resolve, reject) => {
     const child = spawn(filename, args, { shell: false, stdio: 'ignore', cwd: path.dirname(filename) });
@@ -113,11 +157,12 @@ function snapshot({ channel, mute, deaf }) {
   };
 }
 
-function createBridge({ key, clientId, connect, runHelper = launch, openMirror, log = () => {}, emit = () => {}, time = clock, silent = false }) {
+function createBridge({ key, clientId, connect, runHelper = launch, openMirror, log = () => {}, emit = () => {}, time = clock, silent = false, pageSwipes = false }) {
   if (typeof key !== 'string' || typeof clientId !== 'string' || !KEY.test(key) || !ID.test(clientId)) {
     throw new Error('Invalid local settings');
   }
   const pair = pairing(key, emit, time);
+  const pages = pageNavigation(emit, time, pageSwipes);
   const mirror = createMirror({key, time, emit, openMirror});
   const expected = Buffer.from(key, 'ascii');
   let state = offline('Open Discord and approve the voice connection.');
@@ -196,7 +241,10 @@ function createBridge({ key, clientId, connect, runHelper = launch, openMirror, 
       if (!localOrigin(req.headers.origin)) return reply(403,{error:'Request denied.'});
       return mirror.request(req, res, reply, session && state.channel?.id);
     }
-    if (route === '/state' && req.method === 'GET') return reply(200, state);
+    if (swipeRoutes.has(route)) return pages.request(req, reply);
+    if (route === '/state' && req.method === 'GET') {
+      return reply(200, pages.enabled ? { ...state, pageSwipes: true, swipeDirections: true } : state);
+    }
     const helper = helpers.get(route);
     if (!helper && !['/mute', '/deafen', '/state'].includes(route)) return reply(404, offline('Unknown action.'));
     if (req.method !== 'POST' || route === '/state') return reply(405, offline('Method not allowed.'));
@@ -223,13 +271,15 @@ function createBridge({ key, clientId, connect, runHelper = launch, openMirror, 
     time.cancel(retryTimer);
     mirror.stop();
     pair.close();
+    pages.setEnabled(false);
     server.close();
     server.closeAllConnections();
     if (session) session.close();
     session = null;
     state = offline('Bridge stopped.');
   }
-  return { server, start, close, retry: () => start(false), decide: pair.decide, stopMirror: mirror.stop };
+  return { server, start, close, retry: () => start(false), decide: pair.decide, stopMirror: mirror.stop,
+    setPageSwipes: pages.setEnabled, pageResult: pages.finish };
 }
 
 // UTF-8 JSON lines over inherited pipes. No credentials in arguments, logs,
@@ -254,8 +304,8 @@ function runTray({ input, output, finish, connect, port = PORT, busyDelay = 5000
   function line(text) {
     const msg = JSON.parse(text.replace(/^\uFEFF/, ''));
     if (!bridge) {
-      const { clientId, key, silent } = msg;
-      bridge = createBridge({ clientId, key, connect, emit, silent: silent === true });
+      const { clientId, key, silent, pageSwipes } = msg;
+      bridge = createBridge({ clientId, key, connect, emit, silent: silent === true, pageSwipes });
       bridge.server.on('error', e => {
         if (done) return;
         if (e.code === 'EADDRINUSE') {
@@ -267,6 +317,8 @@ function runTray({ input, output, finish, connect, port = PORT, busyDelay = 5000
       bridge.server.once('listening', () => {if(!done) void bridge.start();});
       bridge.server.listen(port, HOST);
     } else if (msg.cmd === 'stop') stop();
+    else if (msg.cmd === 'pageSwipes') bridge.setPageSwipes(msg.enabled);
+    else if (msg.cmd === 'pageResult') bridge.pageResult(msg.id, msg.result);
     else if (msg.cmd === 'stopMirror') bridge.stopMirror();
     else if (msg.cmd === 'retry' && bridge.server.listening) void bridge.retry();
     else if (msg.cmd === 'approve' || msg.cmd === 'deny') bridge.decide(msg.id, msg.cmd === 'approve');

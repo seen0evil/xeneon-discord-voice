@@ -74,6 +74,100 @@ async function checkDemoLayouts(page) {
   }
   await page.setViewportSize({width:840,height:696});
 }
+// Drive Chromium's real touch pipeline so native scrolling, pointer cancellation
+// and compatibility clicks are covered. All page commands end at the mock bridge.
+async function checkPageSwipes(ctx, state, companion, errors) {
+  const page = await ctx.newPage();
+  page.setDefaultTimeout(4000);
+  page.on('pageerror', err=>errors.push(err.message));
+  const cdp = await ctx.newCDPSession(page);
+  await cdp.send('Emulation.setTouchEmulationEnabled',{enabled:true});
+  const touch = (type,touchPoints) => cdp.send('Input.dispatchTouchEvent',{type,touchPoints});
+  async function drag(selector,dx=0,dy=0,endAtCenter=false) {
+    const box = await page.locator(selector).boundingBox();
+    const x = box.x+box.width/2-(endAtCenter?dx:0), y = box.y+box.height/2;
+    await touch('touchStart',[{x,y}]);
+    if(dx || dy) for(let n=1;n<=5;n++) await touch('touchMove',[{x:x+dx*n/5,y:y+dy*n/5}]);
+    await touch('touchEnd',[]);
+  }
+  async function sent(path,selector,dx,...args) {
+    const done = page.waitForEvent('requestfinished',r=>r.url()===bridge+path);
+    await drag(selector,dx,...args);
+    await done;
+    assert.equal(await page.locator('#notice:visible').textContent(),dx>0?'Previous page':'Next page');
+  }
+  await page.setViewportSize({width:2536,height:696});
+  await page.goto(url);
+  await page.evaluate(k=>{
+    window.iCUE={isPreview:false};window.pairingCode=k;window.icueEvents.onDataUpdated();
+  },pairing);
+  await page.locator('#mode:text-is("In call")').waitFor();
+  await drag('.banner',-200); // Companion has not opted in.
+  state.pageSwipes=true;state.channel=null;
+  await page.clock.fastForward(1000);
+  await page.locator('#mode:text-is("Ready")').waitFor();
+  await drag('#settings');
+  await page.locator('#sheet[open]').waitFor();
+  await drag('#sheetTitle',-200);
+  await drag('#close');
+  await page.locator('#sheet').waitFor({state:'hidden'});
+  // Earlier companions only understand previous and next page commands.
+  await sent('/page/previous','.banner',200);
+  await drag('.banner',-200); // Cooldown.
+  await page.clock.fastForward(1000);
+  await sent('/page/next','.banner',-200);
+  state.swipeDirections=true;
+  state.channel=callSample().channel;
+  state.channel.users.push(...Array.from({length:12},(_,i)=>({name:'Guest '+i})));
+  await page.clock.fastForward(1000);
+  await page.locator('#mode:text-is("In call")').waitFor();
+  await sent('/swipe/right','.banner',200);
+  await page.clock.fastForward(1000);
+  await sent('/swipe/left','.banner',-200);
+  await page.clock.fastForward(1000);
+  await drag('.banner',-22);
+  await drag('.banner',30,155);
+  await drag('#controls button:first-child',-200);
+  // Start in the footer's left padding and release over Mute without pressing it.
+  await sent('/swipe/right','#controls button:first-child',160,0,true);
+  await page.clock.fastForward(1000);
+  await sent('/swipe/left','#roster',-200);
+  await page.clock.fastForward(1000);
+  await drag('#roster',10,-140);
+  await page.waitForFunction(()=>document.querySelector('#roster').scrollTop>0);
+  await page.setViewportSize({width:840,height:696});
+  await sent('/swipe/right','.banner',200);
+  await page.clock.fastForward(1000);
+  assert.equal(await page.locator('#notice').isVisible(),false);
+  // Switching editor/device does not change any widget settings or call state.
+  for(const host of [{isPreview:true},null,{isPreview:false}]) {
+    const enabled=await page.evaluate(value=>{
+      window.iCUE=value;window.icueEvents.onDataUpdated();
+      return document.querySelector('#panel').classList.contains('pageSwipes');
+    },host);
+    assert.equal(enabled,host?.isPreview===false);
+    if(!enabled) await drag('.banner',-200);
+  }
+  await page.evaluate(()=>{
+    const panel=document.querySelector('#panel');
+    panel.setPointerCapture=()=>{delete panel.setPointerCapture;throw new DOMException('Contact ended','NotFoundError');};
+  });
+  await drag('.banner',-200);
+  // Losing the original target's implicit capture must not cancel panel capture.
+  await page.evaluate(()=>{
+    document.querySelector('#panel').addEventListener('pointerdown',e=>{
+      e.target.dispatchEvent(new PointerEvent('lostpointercapture',{pointerId:e.pointerId,bubbles:true}));
+    },{once:true});
+  });
+  await sent('/swipe/right','#server',160);
+  await page.close();
+  const actions=companion.filter(r=>r.path!=='/state');
+  assert.deepEqual(actions.map(r=>r.path),['/page/previous','/page/next','/swipe/right','/swipe/left',
+    '/swipe/right','/swipe/left','/swipe/right','/swipe/right']);
+  assert.ok(actions.every(r=>r.method==='POST' && r.headers['x-voice-key']===pairing && !r.body && r.url===bridge+r.path));
+  assert.deepEqual(errors,[]);
+  console.log('PASS paired EDGE background swipe directions, legacy page commands, idle, controls, cooldown, dialogs, roster scrolling and preview isolation');
+}
 async function main(){
   const browser = await chromium.launch({channel:'chrome',headless:true,
     args:['--disable-background-networking','--host-resolver-rules=MAP * ~NOTFOUND']});
@@ -99,12 +193,13 @@ async function main(){
         const [status,json]=pairReplies.shift() || [202,{code:'012345'}];
         return route.fulfill({status,json,headers});
       }
-      if(u.origin===bridge && local && /^\/(state|mute|deafen|call|watch|watch\/stop|frame|share)$/.test(u.pathname)){
+      if(u.origin===bridge && local && /^\/(state|mute|deafen|call|watch|watch\/stop|frame|share|page\/previous|page\/next|swipe\/right|swipe\/left)$/.test(u.pathname)){
         const headers = {'Access-Control-Allow-Origin':'*','Access-Control-Allow-Headers':'X-Voice-Key, X-Mirror-Id',
           'Access-Control-Expose-Headers':'X-Mirror-State',
           'Access-Control-Allow-Methods':'GET, POST, OPTIONS','Access-Control-Allow-Private-Network':'true'};
         if(req.method()==='OPTIONS') return route.fulfill({status:204,headers});
         companion.push({path:u.pathname,method:req.method(),headers:req.headers(),body:req.postData(),url:u.href});
+        if(u.pathname.startsWith('/page/') || u.pathname.startsWith('/swipe/')) return route.fulfill({status:204,headers});
         if(u.pathname==='/frame') return route.fulfill({status:204,headers:{...headers,'X-Mirror-State':'choosing'}});
         if(u.pathname==='/watch') return route.fulfill({status:200,json:{status:'choosing'},headers});
         if(u.pathname==='/watch/stop') return route.fulfill({status:200,json:{status:'stopped'},headers});
@@ -445,6 +540,10 @@ async function main(){
     assert.equal((await calls()).length,6);
     assert.deepEqual(errors,[]);
     console.log('PASS deck.js, three press/release pairs, no fourth key, sharing confirmation, disconnect safety and demo isolation');
+
+    companion.length=0;
+    local=callSample();
+    await checkPageSwipes(ctx,local,companion,errors);
   } finally { await browser.close(); }
 }
 main().catch(err=>{ console.error(err);process.exitCode=1; });

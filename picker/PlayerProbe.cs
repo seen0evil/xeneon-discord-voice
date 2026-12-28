@@ -11,8 +11,8 @@ using System.Windows;
 using System.Windows.Automation;
 using System.Reflection;
 
-[assembly: AssemblyVersion("0.7.0.0")]
-[assembly: AssemblyFileVersion("0.7.0.0")]
+[assembly: AssemblyVersion("0.7.4.0")]
+[assembly: AssemblyFileVersion("0.7.4.0")]
 [assembly: AssemblyTitle("Discord Voice · Stream area detection")]
 
 internal sealed class PlayerLayout {

@@ -8,7 +8,7 @@ $flags = @('/nologo','/noconfig','/nostdlib+','/optimize+','/langversion:5','/pl
 foreach ($ref in 'mscorlib','System','System.Core','System.Drawing','System.Security','System.Windows.Forms') {
     $flags += "/reference:$lib\$ref.dll"
 }
-$parts = 'Capture','Area','Recovery','Detection','EdgeParking','PlayerBehind' | ForEach-Object { "picker\$_.cs" }
+$parts = 'Capture','Area','Recovery','Detection','EdgeDisplay','EdgeParking','PlayerBehind' | ForEach-Object { "picker\$_.cs" }
 [void](New-Item -ItemType Directory -Force -Path $OutputDirectory)
 foreach ($source in $Sources) {
     $name = [IO.Path]::GetFileNameWithoutExtension($source)

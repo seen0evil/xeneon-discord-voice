@@ -1,6 +1,18 @@
 # Discord Voice for XENEON EDGE
 
-**0.7.0 · Windows x64 · iCUE 5.54 or later**  ·  [中文快速上手](QuickStart.zh-CN.md)
+**0.7.4 · Windows x64 · iCUE 5.54 or later**  ·  [中文快速上手](QuickStart.zh-CN.md)
+
+## Swipe between EDGE pages
+
+Right-click the **Discord Voice** icon in the Windows system tray and open **EDGE page swipes**. Choose a mode for all paired widgets.
+
+- **Animated swipe (experimental)** uses iCUE’s own slide animation. When you lift your finger, the companion sends a short touch gesture along the top edge of the display. No shortcuts are needed.
+- **Keyboard shortcuts** let you switch pages instantly. First open the [XENEON EDGE device settings in iCUE](https://www.corsair.com/ca/en/explorer/gamer/monitors/corsair-xeneon-edge/). Assign **Previous Page** to **Ctrl+Alt+F9** and **Next Page** to **Ctrl+Alt+F10**. Test both on your keyboard. These global shortcuts can reach other apps if iCUE stops handling them. Select **Off** before reassigning either one.
+- **Off** is the default for a new setup. Resetting pairing also turns swipes off. If you enabled swipes in an earlier version, **Keyboard shortcuts** stays selected until you change it.
+
+In **Follow my call**, drag your finger **right** across the landscape to go back one page or **left** to go forward. The page changes on release, even outside a call. You can also start on member names, headings and empty space. Lists still scroll vertically. Buttons, stream tiles, the video player, open dialogs and iCUE's editor preview do not trigger page changes. Collapse expanded video and release any held modifier keys first.
+
+**If the animation doesn’t work**, check that Windows sees one XENEON EDGE as an extended secondary display at 2560 × 720 in landscape orientation, with no rotation. Use iCUE 5 in its default Program Files location and keep its full-screen dashboard unobstructed. If the companion cannot send the gesture, it skips the page change. You can select **Keyboard shortcuts** manually.
 
 ## Watch with one tap
 
@@ -19,7 +31,7 @@
 
 1. Between calls, uncheck **Start with Windows** in the old app if enabled, then exit Discord Voice from its tray menu. Check your mic after switching versions because Discord may restore earlier audio settings.
 2. Extract the new folder and keep **Companion** beside **Discord Voice.exe**. Open the new app. It reuses your application ID and pairing key. Turn **Start with Windows** back on if desired.
-3. Select **Open iCUE widget** to import the **updated widget** (Discord-Voice.icuewidget). Update both components to 0.7.0 for one-tap pop-out detection and the faster video path. If the widget opens in Demo, tap the gear and choose **View call** or **Pair with PC**. Approve a pairing request only when the six digits match.
+3. The 0.7.4 companion corrects swipe direction for widgets 0.7.1 through 0.7.3 automatically. If you see a reversed page label on an older widget, import the updated widget to correct the label too. For older widgets, select **Open iCUE widget** to import **Discord-Voice.icuewidget**. If the widget opens in Demo, tap the gear and choose **View call** or **Pair with PC**. Approve a pairing request only when the six digits match.
 
 ## Video settings and alternatives
 

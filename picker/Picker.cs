@@ -11,8 +11,8 @@ using System.Windows.Forms;
 
 [assembly:AssemblyTitle("Discord Voice · Stream Mirror")]
 [assembly:AssemblyDescription("Mirror a selected Discord window in your XENEON EDGE widget")]
-[assembly:AssemblyVersion("0.7.0.0")]
-[assembly:AssemblyFileVersion("0.7.0.0")]
+[assembly:AssemblyVersion("0.7.4.0")]
+[assembly:AssemblyFileVersion("0.7.4.0")]
 
 sealed class CropView : Control {
     Bitmap frame;

@@ -8,7 +8,7 @@ try {
     foreach ($name in 'mscorlib','System','System.Core','System.Drawing','System.Security','System.Windows.Forms') {
         $flags += "/reference:$lib\$name.dll"
     }
-    & $compiler @flags /target:winexe /win32icon:..\local\Voice.ico /out:StreamMirror.exe Capture.cs Area.cs Detection.cs Recovery.cs PlayerBehind.cs EdgeParking.cs Picker.cs
+    & $compiler @flags /target:winexe /win32icon:..\local\Voice.ico /out:StreamMirror.exe Capture.cs Area.cs Detection.cs Recovery.cs PlayerBehind.cs EdgeDisplay.cs EdgeParking.cs Picker.cs
     if ($LASTEXITCODE -ne 0) { throw 'StreamMirror compilation failed' }
     Copy-Item -LiteralPath ..\capture\StreamCapture.dll -Destination .\StreamCapture.dll -Force
 } finally { Pop-Location }
