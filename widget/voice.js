@@ -77,6 +77,50 @@
     clearTimeout(toastTimer);
     toastTimer=setTimeout(()=>$('notice').hidden=true,duration);
   }
+  // iCUE routes the entire interactive slot to the widget. Keep native vertical
+  // scrolling, and translate one deliberate background drag on release only.
+  const panel=$('panel');
+  const onDevice=()=>typeof iCUE!=='undefined' && iCUE?.isPreview===false;
+  const swipesEnabled=()=>onDevice() && mode==='call' && call?.pageSwipes===true && activeScope===key();
+  const allowSwipe=()=>swipesEnabled() && !$('sheet').open && !player.classList.contains('expanded');
+  let swipe=null, nextSwipe=0;
+  function cancelSwipe(){ swipe=null; }
+  function syncSwipes() {
+    if(!panel.classList.toggle('pageSwipes',swipesEnabled())) cancelSwipe();
+  }
+  panel.addEventListener('pointerdown',e=>{
+    if(swipe || !e.isPrimary) return cancelSwipe();
+    if(!e.isTrusted || e.button!==0 || !allowSwipe() || performance.now()<nextSwipe ||
+       e.target.closest('button,input,a,summary,[role="button"],#mirrorPlayer')) return;
+    // Keep a drag that crosses a control from activating it on release.
+    try { panel.setPointerCapture(e.pointerId); }
+    catch { return; } // iCUE may already have cancelled this contact.
+    swipe={id:e.pointerId,x:e.clientX,y:e.clientY,start:performance.now()};
+  });
+  panel.addEventListener('pointermove',e=>{
+    if(swipe?.id!==e.pointerId) return;
+    const dy=Math.abs(e.clientY-swipe.y);
+    if(dy>20 && dy>Math.abs(e.clientX-swipe.x)) cancelSwipe();
+  });
+  panel.addEventListener('pointerup',async e=>{
+    if(swipe?.id!==e.pointerId) return;
+    const {x,y,start}=swipe, now=performance.now();
+    cancelSwipe();
+    const dx=e.clientX-x, dy=e.clientY-y;
+    if(!e.isTrusted || !allowSwipe() || now-start>1200 ||
+       Math.abs(dx)<Math.max(64,Math.min(110,innerWidth*.09)) || Math.abs(dx)<2*Math.abs(dy)) return;
+    nextSwipe=now+800;
+    const direction=dx>0?'right':'left';
+    notify(direction==='right'?'Previous page':'Next page',900);
+    const message=await link.turnPage(direction);
+    if(message) notify(message);
+  });
+  panel.addEventListener('pointercancel',e=>{if(e.pointerId===swipe?.id) cancelSwipe();});
+  panel.addEventListener('lostpointercapture',e=>{
+    if(e.target===panel && e.pointerId===swipe?.id) cancelSwipe();
+  });
+  window.addEventListener('pagehide',cancelSwipe);
+  window.addEventListener('blur',cancelSwipe);
   function openExternal(url) {
     if(window.plugins?.Linkprovider && typeof pluginLinkprovider_initialized!=='undefined' && pluginLinkprovider_initialized)
       window.plugins.Linkprovider.open(url);
@@ -150,6 +194,7 @@
     }
   }
   function changeMode(next, input) {
+    cancelSwipe();
     link.stop();call=null;localKey='';
     stopNetwork();
     if($('sheet').open) $('sheet').close();
@@ -573,6 +618,7 @@
     }
   }
   function render() {
+    syncSwipes();
     drawHeader();
     drawTiles();
     const empty=!server?.rooms.length;
@@ -691,6 +737,7 @@
   }
   function close(){ link.cancelPair();$('sheet').close(); }
   function dialog(title,kind) {
+    cancelSwipe();
     link.cancelPair();
     $('notice').hidden=true;
     $('sheetTitle').textContent=title;
@@ -866,7 +913,8 @@
     const newDevice=typeof virtualDeviceId==='string'?virtualDeviceId:'';
     const expanded=deck.getState().tiles;
     const scope=key();
-    if(initialized && scope===activeScope && newKey===nativeKey && newValue===lastNative && lastDevice===newDevice && lastTiles===expanded) return;
+    // iCUE can switch from the editor to the device without changing a setting.
+    if(initialized && scope===activeScope && newKey===nativeKey && newValue===lastNative && lastDevice===newDevice && lastTiles===expanded) return syncSwipes();
     const previouslyNative=scope===activeScope && !!lastNative;
     const changedSource=initialized && scope===activeScope &&
       ((newValue!==lastNative && !!newValue) || (newDevice!==lastDevice && !!newDevice) || expanded!==lastTiles);
@@ -891,7 +939,8 @@
   let wasVisible=document.visibilityState==='visible';
   document.addEventListener('visibilitychange',()=>{
     const visible=document.visibilityState==='visible';
-    const deviceView=typeof iCUE!=='undefined' && iCUE?.isPreview===false;
+    const deviceView=onDevice();
+    if(!visible) cancelSwipe();
     if(visible) clearTimeout(hiddenStop);
     else if(!deviceView && wasVisible && watching() && document.visibilityState==='hidden') {
       clearTimeout(hiddenStop);

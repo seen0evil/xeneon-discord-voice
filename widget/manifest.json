@@ -3,7 +3,7 @@
   "id": "local.lawrence.discordvoice",
   "name": "Discord Voice",
   "description": "Watch a Discord stream with one tap. Reuse a saved crop or park a playing pop-out behind iCUE. Live controls require the Windows companion.",
-  "version": "0.7.0",
+  "version": "0.7.4",
   "min_app_version": "5.54",
   "min_framework_version": "1.10.0",
   "preview_icon": "assets/icon.svg",

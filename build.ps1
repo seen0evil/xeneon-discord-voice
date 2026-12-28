@@ -30,7 +30,7 @@ try {
     if ($LASTEXITCODE) { throw 'Preview generation failed.' }
 
     $flags = @('/nologo', '/target:winexe', '/optimize+', '/codepage:65001')
-    & $csc @flags /win32icon:local\Voice.ico '/resource:widget\assets\dusk.png,dusk.png' "/out:$output\Discord Voice.exe" /reference:System.Windows.Forms.dll /reference:System.Drawing.dll /reference:System.Web.Extensions.dll local\Tray.cs
+    & $csc @flags /win32icon:local\Voice.ico '/resource:widget\assets\dusk.png,dusk.png' "/out:$output\Discord Voice.exe" /reference:System.Windows.Forms.dll /reference:System.Drawing.dll /reference:System.Web.Extensions.dll local\Tray.cs local\EdgeGesture.cs picker\EdgeDisplay.cs
     if ($LASTEXITCODE) { throw 'Discord Voice.exe failed to compile.' }
     & $csc @flags "/out:$companion\CallWindow.exe" "/reference:$framework\WPF\UIAutomationClient.dll" "/reference:$framework\WPF\UIAutomationTypes.dll" "/reference:$framework\WPF\WindowsBase.dll" local\CallWindow.cs
     if ($LASTEXITCODE) { throw 'CallWindow.exe failed to compile.' }

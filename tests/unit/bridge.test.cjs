@@ -65,7 +65,11 @@ async function fake(t, fn, extra = {}) {
   await bridge.start();
   assert.equal(events.redirectUri, 'http://127.0.0.1');
   assert.equal(events.clientId, clientId);
-  function send(url, method = 'GET', headers = { 'X-Voice-Key': key }) {
+  return { send: requester(address, port), state, events, launches, bridge };
+}
+
+function requester(address, port) {
+  return function send(url, method = 'GET', headers = { 'X-Voice-Key': key }, body) {
     return new Promise((resolve, reject) => {
       const req = http.request({ hostname: address, port, path: url, method, headers }, res => {
         const chunks = [];
@@ -77,10 +81,9 @@ async function fake(t, fn, extra = {}) {
         });
       });
       req.on('error', reject);
-      req.end();
+      req.end(body);
     });
-  }
-  return { send, state, events, launches, bridge };
+  };
 }
 
 test('preflight, origin, host, pairing, method and exact routes', async t => {
@@ -96,7 +99,7 @@ test('preflight, origin, host, pairing, method and exact routes', async t => {
   assert.match(pre.headers['access-control-allow-headers'], /X-Mirror-Area/i);
   assert.match(pre.headers['access-control-allow-headers'], /X-Mirror-Mode/i);
   assert.match(pre.headers['access-control-allow-headers'], /X-Mirror-Wait/i);
-  for (const route of ['/state','/mute','/deafen','/call','/share','/watch','/watch/stop','/watch/behind','/frame']) {
+  for (const route of ['/state','/mute','/deafen','/call','/share','/watch','/watch/stop','/watch/behind','/frame','/page/previous','/page/next','/swipe/right','/swipe/left']) {
     const method = route === '/state' || route === '/frame' ? 'GET' : 'POST';
     const a = await send(route, method, { Cookie: 'key=' + key });
     assert.equal(a.code, 401);
@@ -189,6 +192,125 @@ function timeMachine() {
     }
   };
 }
+
+test('page commands require tray opt-in, a local origin and an exact empty POST', async t => {
+  const commands = [], auth = { 'X-Voice-Key': key };
+  const { bridge, send, launches } = await fake(t, null, { emit: e => commands.push(e) });
+  assert.equal((await send('/state')).body.pageSwipes, undefined);
+  assert.equal((await send('/state')).body.swipeDirections, undefined);
+  assert.equal((await send('/swipe/right','POST')).code, 409);
+  assert.equal((await send('/page/next','POST')).code, 409);
+  bridge.setPageSwipes('true');
+  assert.equal((await send('/page/previous','POST')).code, 409);
+  bridge.setPageSwipes(true);
+  assert.equal((await send('/state')).body.pageSwipes, true);
+  assert.equal((await send('/state')).body.swipeDirections, true);
+  assert.equal((await send('/swipe/left','GET')).code, 405);
+  assert.equal((await send('/swipe/right','POST',{ ...auth, Origin:'https://evil.example' })).code, 403);
+  assert.equal((await send('/swipe/right','POST',auth,'coordinates')).code, 400);
+  assert.equal((await send('/swipe/right?x=10','POST')).code, 404);
+  assert.equal((await send('/swipe/up','POST')).code, 404);
+  assert.equal((await send('/page/next','POST',{ ...auth, Origin:'https://evil.example' })).code, 403);
+  assert.equal((await send('/page/previous?key=F1','POST')).code, 404);
+  assert.equal((await send('/page/other','POST')).code, 404);
+  assert.equal((await send('/page/next','POST',auth,'F1')).code, 400);
+  assert.equal((await send('/page/next','POST',{ ...auth, 'Transfer-Encoding':'chunked' },'F1')).code, 400);
+  assert.equal(commands.some(e => e.type === 'page'), false);
+  assert.equal(launches.length, 0);
+});
+
+test('current and legacy widgets both go back on a rightward drag and forward on a leftward drag', {timeout:5000}, async t => {
+  const time = timeMachine(), sent = new EventEmitter();
+  const { bridge, send } = await fake(t, null, { time, pageSwipes:true,
+    emit(e) { if (e.type === 'page') sent.emit('page',e); }
+  });
+  for (const [path,direction] of [['/swipe/right','previous'],['/swipe/left','next'],
+                                  ['/page/next','previous'],['/page/previous','next']]) {
+    const arrived = once(sent,'page');
+    const response = send(path,'POST');
+    const [event] = await arrived;
+    assert.equal(event.direction,direction);
+    bridge.pageResult(event.id,'sent');
+    assert.equal((await response).code,204);
+    await time.tick(800);
+  }
+});
+
+test('page gestures work offline through the tray pipe and can be disabled immediately', {timeout:5000}, async t => {
+  const input = new PassThrough(), output = new PassThrough();
+  const getBridge = runTray({ input, output, port:0, finish:()=>{},
+    async connect() { throw Error('No Discord connection'); }
+  });
+  const write = msg => input.write(JSON.stringify(msg)+'\n');
+  t.after(() => input.end());
+  write({ key, clientId, pageSwipes:true });
+  const { server } = getBridge();
+  await once(server,'listening');
+  const { address, port } = server.address();
+  const send = requester(address,port);
+  const { body:state } = await send('/state');
+  assert.equal(state.connected, false);
+  assert.equal(state.pageSwipes, true);
+  // Drain status notifications before reading the gesture event.
+  output.read();
+  const received = once(output,'data');
+  const pending = send('/swipe/right','POST',{ 'X-Voice-Key':key, Origin:'null' });
+  const [chunk] = await received;
+  const event = JSON.parse(chunk);
+  assert.match(event.id,/^[a-f0-9]{32}$/);
+  assert.match(event.expires,/^\d+$/);
+  assert.deepEqual(event,{ type:'page', direction:'previous', id:event.id, expires:event.expires });
+  write({ cmd:'pageResult', id:event.id, result:'sent' });
+  assert.equal((await pending).code,204);
+  write({ cmd:'pageSwipes', enabled:false });
+  assert.equal((await send('/page/next','POST')).code,409);
+  assert.equal((await send('/state')).body.pageSwipes,undefined);
+  write({ cmd:'pageSwipes', enabled:true });
+  assert.equal((await send('/state')).body.pageSwipes,true);
+});
+
+test('idle swipes are single-flight, rate limited, require a matching response and never retry', {timeout:5000}, async t => {
+  const time = timeMachine(), sent = new EventEmitter();
+  let count = 0;
+  const { bridge, events, send, state } = await fake(t, null, { time, pageSwipes:true,
+    emit(e) { if (e.type === 'page') { count++; sent.emit('page',e); } }
+  });
+  events.onUpdate({ ...state, channel:null });
+  async function swipe() {
+    const arrived = once(sent,'page');
+    const response = send('/swipe/left','POST');
+    const [event] = await arrived;
+    assert.equal(event.direction,'next');
+    assert.equal(event.expires,String(time.now()+1200));
+    return { response, id:event.id };
+  }
+  const first = await swipe();
+  bridge.pageResult(first.id,'sent');
+  assert.equal((await first.response).code,204);
+  await time.tick(799);
+  assert.equal((await send('/page/previous','POST')).code,429);
+  await time.tick(1);
+  const second = await swipe();
+  assert.notEqual(first.id,second.id);
+  bridge.pageResult(first.id,'sent');
+  await time.tick(1199);
+  assert.equal((await send('/page/next','POST')).code,429);
+  await time.tick(1);
+  assert.equal((await second.response).code,503);
+  for (const [result,status] of [['busy',429],['unavailable',503],['disabled',409],['unknown',503]]) {
+    const current = await swipe();
+    bridge.pageResult(current.id,result);
+    assert.equal((await current.response).code,status);
+    await time.tick(800);
+  }
+  const last = await swipe();
+  bridge.setPageSwipes(false);
+  bridge.pageResult(last.id,'sent');
+  assert.equal((await last.response).code,409);
+  await time.tick(10000);
+  assert.equal(count,7);
+});
+
 const first = 'a'.repeat(32), other = 'b'.repeat(32);
 const headers = id => ({ 'X-Voice-Request': id, Origin: 'null' });
 test('only the originating pairing request can cancel a pending code',async t=>{

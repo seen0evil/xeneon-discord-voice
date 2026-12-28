@@ -18,6 +18,10 @@ button svg{pointer-events:none}
 h1,h2,h3,p{margin:0}
 svg{width:2.5rem;height:2.5rem;display:block;flex-shrink:0}
 #panel{height:100%;width:100%;display:grid;grid-template-rows:30% minmax(0,1fr) 20%;overflow:hidden;position:relative;background:var(--paper);isolation:isolate}
+/* Each scroll container decides which gestures the web view can take over.
+   Retain horizontal pointer events on the page background and scroll lists. */
+#panel.pageSwipes,.pageSwipes .banner,.pageSwipes .message{touch-action:pan-y}
+.pageSwipes .avatar img{-webkit-user-drag:none}
 .banner{position:relative;overflow:hidden;background:#242249 url("assets/dusk.png") center 55% /cover no-repeat;isolation:isolate;display:flex;flex-direction:column;align-items:flex-start;justify-content:space-between;padding:2.45rem 3.2rem 2.75rem}
 .banner:before{content:"";position:absolute;inset:0;z-index:-1;background:linear-gradient(90deg,rgba(12,11,31,.66),rgba(15,10,34,.37) 30%,transparent 60%),linear-gradient(0deg,rgba(16,14,35,.44),transparent 36%)}
 .brand,.tools,.stats,.stats span,.action,.glyph,.sectionHead,.person,.activity,.avatar,.wave,.live,.row,.sheetHead,.msgIcon,.quiet{display:flex;align-items:center}

@@ -303,6 +303,9 @@ window.callLink = (() => {
     if(res.status===401 || res.status===403) return {connected:false,message:'Pairing key rejected. Open Settings to pair again or check your iCUE key.'};
     if(!res.ok) throw new Error('Companion unavailable');
     const json=await res.json(), data=clean(json);
+    // Navigating the display does not need an active Discord connection.
+    data.pageSwipes=path==='state'?json.pageSwipes===true:current?.pageSwipes===true;
+    data.swipeDirections=path==='state'?json.swipeDirections===true:current?.swipeDirections===true;
     if(data.connected) {
       data.mirror=path==='state'?json.mirror===true:current?.mirror===true;
       data.mirrorArea=data.mirror && (path==='state'?json.mirrorArea===true:current?.mirrorArea===true);
@@ -346,5 +349,21 @@ window.callLink = (() => {
     } catch {return false;}
     finally {if(id===generation) {busy=false;timer=setTimeout(poll,200);}}
   }
-  return Object.freeze({start,stop,send,valid,pair,cancelPair,watch,stopMirror,validArea,canBehind,behind});
+  async function turnPage(direction) {
+    if(!key || !current?.pageSwipes || !['right','left'].includes(direction)) return;
+    // Older companions accept page names. Choose one endpoint before sending the gesture.
+    const path=current.swipeDirections?'swipe/'+direction:'page/'+(direction==='right'?'previous':'next');
+    const id=generation;
+    try {
+      const response=await fetch(endpoint+path,{
+        method:'POST',headers:{'X-Voice-Key':key},credentials:'omit',cache:'no-store',
+        redirect:'error',referrerPolicy:'no-referrer',signal:AbortSignal.timeout(1800)
+      });
+      if(id!==generation || response.status===204) return;
+      if(response.status===429) return 'Release any held shortcut keys and swipe again.';
+      if(response.status===409) return 'Enable EDGE page swipes in the Discord Voice tray menu.';
+    } catch { /* Never repeat a page change if the reply was lost. */ }
+    if(id===generation) return 'Couldn’t turn the page. Check iCUE and Discord Voice.';
+  }
+  return Object.freeze({start,stop,send,turnPage,valid,pair,cancelPair,watch,stopMirror,validArea,canBehind,behind});
 })();

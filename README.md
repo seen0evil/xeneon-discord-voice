@@ -6,6 +6,8 @@ A Windows companion and an interactive iCUE widget for Discord Desktop. See who'
 
 ![Discord Voice showing a simulated call and sample video artwork](docs/Streams.png)
 
+Using the XL layout on a second EDGE page? [Set up page swipes](docs/Setup.md#swipe-between-edge-pages) for iCUE’s slide animation or keyboard shortcuts. Drag your finger right on the scenery to go back or left to go forward.
+
 ## Watch a stream
 
 1. Start watching in Discord Desktop. Click **Pop Out** and turn off **Stay On Top**.

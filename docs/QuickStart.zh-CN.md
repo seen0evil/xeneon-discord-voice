@@ -1,10 +1,22 @@
-# Discord Voice 0.7.0 · XENEON EDGE 一键观看
+# Discord Voice 0.7.4 · XENEON EDGE 一键观看与滑动翻页
 
 ## 升级
 
 1. 建议等通话结束再更新。若旧版启用了 **Start with Windows**，先取消勾选，再从系统托盘退出旧版 Discord Voice。
 2. 解压整个文件夹，保留 **Companion** 目录。双击 **Discord Voice.exe**。程序会沿用原来的应用 ID 和配对信息。可在新版重新勾选 **Start with Windows**。
-3. 点击 **Open iCUE widget**，导入 **新版小组件** (Discord-Voice.icuewidget)。程序和小组件都需要升级到 0.7.0。若进入演示模式，点齿轮，选择 **View call** 或 **Pair with PC**。配对时确认两边的六位数字一致。首次使用请参照 [Setup.md](Setup.md)。
+3. 已安装 0.7.1 至 0.7.3 小组件的用户只需将 Windows 端程序升级到 0.7.4 即可修正滑动方向。若旧版小组件的翻页提示方向相反，请导入新版小组件以更新提示。更早的版本请点击 **Open iCUE widget**，导入 **Discord-Voice.icuewidget**。若进入演示模式，点齿轮，选择 **View call** 或 **Pair with PC**。配对时确认两边的六位数字一致。首次使用请参照 [Setup.md](Setup.md)。
+
+## 滑动翻页
+
+右键点击 Windows 系统托盘里的 **Discord Voice** 图标，打开 **EDGE page swipes** 子菜单。所选模式对所有已配对的小组件生效。
+
+- **Animated swipe (experimental)** 使用 iCUE 自带的滑动动画。松手后，Windows 端程序会沿屏幕上边缘模拟一次短距离滑动，无需设置快捷键。
+- **Keyboard shortcuts** 可立即切换页面。先在 iCUE 的 XENEON EDGE 设备设置中，将 **Previous Page** 设为 **Ctrl+Alt+F9**，将 **Next Page** 设为 **Ctrl+Alt+F10**，再用键盘测试。这两个快捷键是全局的，若 iCUE 未接收，其他应用也可能响应。改键前请先选择 **Off**。
+- **Off** 关闭翻页。首次安装和重置配对后默认关闭。旧版已开启翻页的用户升级后会沿用 **Keyboard shortcuts**，可在此手动切换到动画模式。
+
+在 **Follow my call** 模式下，从风景图、成员名称、标题或空白处开始滑动，**右滑**返回上一页，**左滑**前往下一页，松手时翻页。未加入语音频道时也能用。列表仍可上下滚动。按钮、直播卡片、视频、弹窗和 iCUE 编辑器预览不会触发翻页。全屏观看时先轻触视频缩回。滑动时请松开键盘上的修饰键。
+
+**动画模式无法翻页时**，请确认 Windows 将唯一一台 XENEON EDGE 设为扩展副屏，分辨率为 2560 × 720，方向为横向且未旋转。iCUE 5 需安装在 Program Files 下的默认位置，并在 EDGE 上全屏显示，避免其他窗口遮挡。如果无法发送滑动手势，程序会跳过本次翻页。需要时可手动切换到 **Keyboard shortcuts**。
 
 ## 一键观看
 
