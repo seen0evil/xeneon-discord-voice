@@ -25,7 +25,7 @@ async function run(preview=path.join(root,'dist/Discord-Voice-Preview.html'), be
   const key=randomBytes(10).toString('hex');
   const actions=[];
   const fixture={channel:{id:'223456789012345678',name:'The Library',users:[
-    {name:'Pip',speaking:true},{name:'Marmalade',mute:true},{name:'Poppy',stream:true},{name:'Me',self:true}
+    {id:'723456789012345678',name:'Pip',speaking:true},{name:'Marmalade',mute:true},{name:'Poppy',stream:true},{name:'Me',self:true}
   ]},mute:false,deaf:false};
   let publish, prompt, source;
   const areaToken=randomBytes(384).toString('base64');
@@ -140,9 +140,9 @@ async function run(preview=path.join(root,'dist/Discord-Voice-Preview.html'), be
     const send=jpeg=>source.stdout.write('LIVE '+jpeg+'\r\n');
     const player=el('#mirrorPlayer'), canvas=el('#mirrorCanvas');
     const live=async()=>await el('#mirrorPlayer[data-state=live]').waitFor();
-    const color=async channel=>{
+    const color=async (channel,target=canvas)=>{
       for(let i=0;i<35;i++){
-        if(await canvas.evaluate((el,chan)=>el.width===960 && el.getContext('2d').getImageData(20,20,1,1).data[chan]>240,channel))return;
+        if(await target.evaluate((el,chan)=>el.width===960 && el.getContext('2d').getImageData(20,20,1,1).data[chan]>240,channel))return;
         await p.waitForTimeout(50);
       }
       throw Error('Expected new canvas pixel on channel '+channel);
@@ -170,6 +170,75 @@ async function run(preview=path.join(root,'dist/Discord-Voice-Preview.html'), be
     send(art);await live();
     assert.ok(await canvas.evaluate(c=>c.classList.contains('dimVideo') && getComputedStyle(c).filter!=='none'));
     await stop();
+    // Simulate separate iCUE slots, including overlap during a page transition
+    // and an outgoing web view being destroyed and recreated on the way back.
+    async function edgePage(id,isPreview=false) {
+      const page=await c.newPage();
+      page.setDefaultTimeout(5000);
+      page.on('pageerror',e=>errors.push(e.message));
+      await page.addInitScript(({key,id,isPreview})=>{
+        window.iCUE={isPreview};window.uniqueId=id;window.pairingCode=key;
+      },{key,id,isPreview});
+      await page.route(url,route=>route.fulfill({contentType:'text/html',body}));
+      const slot=page.frameLocator('iframe');
+      const open=async()=>{
+        await page.goto(url);
+        await slot.getByText('The Library',{exact:true}).waitFor();
+      };
+      await open();
+      return {page,open,el:s=>slot.locator(s),color:channel=>color(channel,slot.locator('#mirrorCanvas'))};
+    }
+    const previous=source;
+    const two=await edgePage('page-2'), one=await edgePage('page-1');
+    assert.equal(source,previous);
+    const started=two.page.waitForResponse(r=>r.url().endsWith('/watch') && r.request().method()==='POST');
+    await two.el('#controls button').nth(3).click();
+    assert.equal((await started).status(),200);
+    const shared=source;
+    assert.notEqual(shared,previous);
+    send(a);
+    await Promise.all([two.color(0),one.color(0)]);
+    // A profile change while watching must not replace the players or source.
+    await two.el('#roster [aria-label="Star Pip"]').click();
+    await one.el('#roster [aria-label="Star Pip"][aria-pressed=true]').waitFor();
+    await one.color(0);
+    await two.page.goto('about:blank');
+    send(b);await one.color(1);
+    const editor=await edgePage('page-2',true);
+    await two.open();
+    await two.color(1);
+    send(a);await Promise.all([two.color(0),one.color(0)]);
+    // A suspended slot must discard its old pixels and resume with fresh video.
+    const firstCanvas=one.el('#mirrorCanvas');
+    assert.equal(await firstCanvas.evaluate(c=>{
+      document.dispatchEvent(new Event('freeze'));
+      return c.width;
+    }),1);
+    send(b);await two.color(1);
+    await firstCanvas.evaluate(()=>document.dispatchEvent(new Event('resume')));
+    await one.color(1);
+    assert.equal(shared.stopped,false);
+    assert.equal(await player.isVisible(),false,'Standalone preview must not follow a device stream');
+    assert.equal(await editor.el('#mirrorPlayer').isVisible(),false,'Editor must not follow a device stream');
+    await editor.page.close();
+    // iCUE can reuse a slot when switching into and out of the editor.
+    const setPreview=value=>firstCanvas.evaluate((c,preview)=>{
+      window.iCUE.isPreview=preview;
+      window.icueEvents.onDataUpdated();
+      return c.width;
+    },value);
+    assert.equal(await setPreview(true),1);
+    send(a);await two.color(0);
+    await setPreview(false);await one.color(0);
+    await two.el('#mirrorStop').click();
+    for(const slot of [one,two]){
+      await slot.el('#mirrorPlayer').waitFor({state:'hidden'});
+      assert.equal(await slot.el('#mirrorCanvas').evaluate(c=>c.width),1);
+      await slot.page.close();
+    }
+    assert.equal(shared.stopped,true);
+    assert.equal(source,shared);
+    console.log('PASS one stream across paired EDGE pages 2 → 1 → 2, freeze/resume, preview isolation and shared Stop');
     await el('#areaOptions').click();
     assert.equal(await el('#dimVideo').getAttribute('aria-pressed'),'true');
     await el('#dimVideo').click();await el('#close').click();
@@ -239,6 +308,8 @@ async function run(preview=path.join(root,'dist/Discord-Voice-Preview.html'), be
     await el('#mirrorPlayer.expanded:not(.immersive)').waitFor();
     await p.keyboard.press('Escape');
     await el('#mirrorPlayer.expanded').waitFor({state:'hidden'});
+    // The interaction checks above can outlast the widget's quiet-source timeout.
+    send(a);await color(0);
     const tick=setInterval(()=>send(art),145);
     try {
       await checkLayouts(p, player, container=>{

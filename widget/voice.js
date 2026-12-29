@@ -16,17 +16,13 @@
     return node;
   };
   const key = ()=>'local.lawrence.discordvoice.v1.'+(typeof uniqueId==='string' && uniqueId ? uniqueId : 'preview');
-  function read() {
-    try { return JSON.parse(localStorage.getItem(key())) || {}; } catch { return {}; }
-  }
-  function save(props) {
-    try { localStorage.setItem(key(),JSON.stringify({...read(),...props})); return true; }
-    catch { notify('Storage unavailable. Changes last until the widget closes.'); return false; }
-  }
+  const validId = id => typeof id==='string' && /^[1-9]\d{15,19}$/.test(id);
+  const preferences=window.createVoicePreferences({key,link,validId,notify,changed:refreshPreferences});
+  const {slot:read,saveSlot:save}=preferences;
   // Save only opaque, channel-scoped crop records. Never save image pixels,
   // window titles or a pending picker selection. Most recently used comes first.
   function areaRecords() {
-    const records=read().mirrorAreas;
+    const records=preferences.read().mirrorAreas;
     return Array.isArray(records)?records.filter(r=>typeof r?.channel==='string' && r.channel.length>0 &&
       r.channel.length<=128 && link.validArea(r.token)).slice(0,10):[];
   }
@@ -40,9 +36,8 @@
         channel!==call?.channel?.id || (token && !link.validArea(token))) return false;
     const records=areaRecords().filter(r=>r.channel!==channel);
     if(token) records.unshift({channel,token});
-    return save({mirrorAreas:records.length?records.slice(0,10):undefined});
+    return preferences.save({mirrorAreas:records.length?records.slice(0,10):undefined},{mirrorAreas:{channel,token}});
   }
-  const validId = id => typeof id==='string' && /^[1-9]\d{15,19}$/.test(id);
   function parseSource(value) {
     const str=String(value||'').trim();
     if(validId(str)) return {guild:str};
@@ -80,9 +75,15 @@
   // iCUE routes the entire interactive slot to the widget. Keep native vertical
   // scrolling, and translate one deliberate background drag on release only.
   const panel=$('panel');
-  const appearance=window.createAppearance({read,save,close,notify});
-  const feed=window.createVoiceFeed({link,read,save,dialog,close,notify,make,icon,avatar,validId});
+  const appearance=window.createAppearance({read:preferences.read,save:preferences.save,close,notify});
+  const feed=window.createVoiceFeed({link,read:preferences.read,save:preferences.save,dialog,close,notify,make,icon,avatar,validId});
   const onDevice=()=>typeof iCUE!=='undefined' && iCUE?.isPreview===false;
+  function refreshPreferences() {
+    applyDim(preferences.read().dimVideo===true);
+    appearance.refresh();
+    if(mode==='call') feed.refresh();
+    render();
+  }
   const swipesEnabled=()=>onDevice() && mode==='call' && call?.pageSwipes===true && activeScope===key();
   const allowSwipe=()=>swipesEnabled() && !$('sheet').open && !player.classList.contains('expanded');
   let swipe=null, nextSwipe=0;
@@ -198,6 +199,10 @@
   function changeMode(next, input) {
     cancelSwipe();
     link.stop();call=null;localKey='';
+    if(preferences.disconnect()) {
+      applyDim(read().dimVideo===true);
+      appearance.refresh();
+    }
     stopNetwork();
     if($('sheet').open) close();
     $('notice').hidden=true;
@@ -224,6 +229,10 @@
         selected=ch?.id || '';
         if(!ch || ch.id!==previous) $('roster').scrollTop=0;
         render();
+      },()=>{
+        if(onDevice() && activeScope===key() && !$('sheet').open) beginMirror('follow');
+      },revision=>{
+        if(onDevice() && activeScope===key()) return preferences.sync(revision,localKey);
       });
     }
   }
@@ -400,7 +409,7 @@
     if(activeScope!==key()) return;
     const dim=!canvas.classList.contains('dimVideo');
     applyDim(dim);
-    save({dimVideo:dim});
+    preferences.save({dimVideo:dim});
   };
   let behindRequest=null, recoveryHint, hiddenStop;
   function updateBehind() {
@@ -486,7 +495,7 @@
   }
   function beginMirror(method='manual') {
     if(mode!=='call' || !call?.channel || call.mirror!==true || watching()) return;
-    const restore=method==='saved', detect=method==='detect', quick=method==='quick';
+    const restore=method==='saved', detect=method==='detect', quick=method==='quick', follow=method==='follow';
     if(detect && call.mirrorDetect!==true) {
       close();
       return notify('Finding a stream is unavailable. Choose a window manually.',4500);
@@ -503,10 +512,10 @@
     player.hidden=false;
     player.dataset.method=method;
     expandMirror(false);
-    mirrorStatus(detect || quick || area?'matching':'choosing');
+    mirrorStatus(follow?'searching':detect || quick || area?'matching':'choosing');
     drawControls();
     link.watch({
-      area,detect,quick,
+      area,detect,quick,device:onDevice(),follow,
       remember(token) {
         if(!detect && owner===localKey && watching()) storeArea(scope,channel,token);
       },
@@ -945,7 +954,9 @@
     const scope=key();
     // A new image must not reset pairing, voice, or a running stream preview.
     appearance.sync(scope,typeof backgroundImage==='undefined'?null:backgroundImage);
-    // iCUE can switch from the editor to the device without changing a setting.
+    // iCUE can switch between editor and device without changing a setting.
+    if(!onDevice() && link.isDeviceMirror()) link.detachMirror();
+    if(!onDevice() && preferences.disconnect()) refreshPreferences();
     if(initialized && scope===activeScope && newKey===nativeKey && newValue===lastNative && lastDevice===newDevice && lastTiles===expanded) return syncSwipes();
     const previouslyNative=scope===activeScope && !!lastNative;
     const changedSource=initialized && scope===activeScope &&
@@ -964,7 +975,22 @@
   const events={onICUEInitialized:sync,onDataUpdated:sync};
   if(typeof icueEvents!=='undefined' && icueEvents) Object.assign(icueEvents,events);
   else {try { icueEvents=events; } catch { window.icueEvents=events; }}
-  window.addEventListener('pagehide',()=>{clearTimeout(hiddenStop);stopNetwork();link.stop();});
+  let suspended=false;
+  function suspendPage() {
+    suspended=true;
+    clearTimeout(hiddenStop);
+    stopNetwork();
+    preferences.disconnect();
+    link.stop();
+  }
+  function resumePage() {
+    if(!suspended) return;
+    suspended=false;
+    if(source){earliest=0;refresh();}
+    else if(localKey) changeMode('call',localKey);
+  }
+  window.addEventListener('pagehide',suspendPage);
+  window.addEventListener('pageshow',resumePage);
   // iCUE can hide its editor web view while the physical display is still in
   // use. Page teardown, session expiry and call changes remain authoritative.
   // Allow a brief focus switch to the native picker in browser previews.
@@ -976,13 +1002,13 @@
     if(visible) clearTimeout(hiddenStop);
     else if(!deviceView && wasVisible && watching() && document.visibilityState==='hidden') {
       clearTimeout(hiddenStop);
-      hiddenStop=setTimeout(()=>{if(document.visibilityState==='hidden') link.stopMirror();},6000);
+      hiddenStop=setTimeout(()=>{if(!onDevice() && document.visibilityState==='hidden') link.detachMirror();},6000);
     }
     wasVisible=visible;
   });
-  document.addEventListener('freeze',()=>link.stopMirror());
-  window.addEventListener('beforeunload',()=>link.stopMirror());
-  window.addEventListener('pageshow',event=>{if(event.persisted && source){earliest=0;refresh();}else if(event.persisted && localKey) changeMode('call',localKey);});
+  document.addEventListener('freeze',suspendPage);
+  document.addEventListener('resume',resumePage);
+  window.addEventListener('beforeunload',()=>link.detachMirror());
   if(typeof iCUE_initialized==='undefined' || iCUE_initialized) sync();
   else render();
 })();

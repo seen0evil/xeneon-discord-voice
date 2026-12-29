@@ -40,7 +40,7 @@ try {
     & .\picker\build.ps1
     if ($WithFixtures) { & .\tests\integration\windows\build.ps1 }
     $helpers = @('picker\StreamMirror.exe', 'picker\PlayerProbe.exe', 'capture\StreamCapture.dll',
-                 'local\bridge.cjs', 'local\mirror.cjs', 'local\rpc.cjs')
+                 'local\bridge.cjs', 'local\mirror.cjs', 'local\preferences.cjs', 'local\rpc.cjs')
     Copy-Item -LiteralPath $helpers -Destination $companion -Force
 
     # Check each executable once, from its final location with the packaged dependencies.

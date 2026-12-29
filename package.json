@@ -1,13 +1,13 @@
 {
   "name": "xeneon-discord-voice",
-  "version": "0.8.0",
+  "version": "0.8.2",
   "private": true,
   "engines": { "node": ">=22" },
   "scripts": {
     "test": "node --test \"tests/unit/*.test.cjs\"",
     "validate": "icuewidget validate widget",
     "test:widget": "node tests/integration/widget.cjs",
-    "test:integration": "node preview.cjs && node tests/integration/stream.cjs",
+    "test:integration": "node preview.cjs && node tests/integration/stream.cjs && node tests/integration/preferences.cjs",
     "test:browser": "npm run test:widget && npm run test:integration",
     "benchmark:playback": "node preview.cjs && node benchmarks/playback.cjs",
     "preview": "node preview.cjs"

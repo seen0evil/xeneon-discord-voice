@@ -5,7 +5,7 @@ window.callLink = (() => {
   const validId = str => typeof str==='string' && /^[1-9]\d{15,19}$/.test(str);
   let key='', generation=0, timer, busy=false, latest='', emit, current=null;
   let servers=[];
-  let onChange=()=>{};
+  let onChange=()=>{}, onFollow, onPreferences;
   let pairing=null;
   function cancelPair(notifyTray=true) {
     const p=pairing;
@@ -71,8 +71,8 @@ window.callLink = (() => {
     }
     check();
   }
-  // Capture is independent of the ordinary voice-state poll. A single owner ID
-  // binds the picker, frames and stop call, including any late unload cleanup.
+  // Each view uses a fresh ID. Leaving a shared EDGE page must not stop the
+  // capture on another page. Only an explicit Stop ends it for everyone.
   let mirror=null;
   const updateHint='Update the Discord Voice companion on this PC to watch in Streams.';
   const detectHint='Finding a stream needs Discord Voice 0.5.0 or later. You can still choose a window manually.';
@@ -80,7 +80,7 @@ window.callLink = (() => {
   // The companion owns the encrypted crop record. Treat it as opaque bytes.
   const validArea=value=>typeof value==='string' && value.length>0 && value.length<=2048 &&
     value.length%4===0 && /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(value);
-  function stopMirror(message='',sendStop=true) {
+  function stopMirror(message='',sendStop=!mirror?.shared) {
     const session=mirror;
     if(!session) return;
     mirror=null;
@@ -101,6 +101,7 @@ window.callLink = (() => {
     else if(path==='watch' && session.detect) headers={...headers,'X-Mirror-Mode':'detect'};
     else if(path==='watch' && area) headers={...headers,'X-Mirror-Area':area};
     else if(path==='frame' && session.waitForFrame) headers={...headers,'X-Mirror-Wait':'1'};
+    if(session.shared && (path==='watch' || path==='watch/follow')) headers={...headers,'X-Mirror-Pages':session.channel};
     return fetch(endpoint+path,{
       method:path==='frame'?'GET':'POST',headers,credentials:'omit',
       redirect:'error',cache:'no-store',referrerPolicy:'no-referrer',
@@ -117,7 +118,7 @@ window.callLink = (() => {
     if(mirror!==session) return;
     const message=mirrorMessage(session,json);
     stopMirror(message || (response.status===404?updateHint:'The local stream ended. Choose a window to try again.'),
-      response.status!==410 && response.status!==409);
+      !session.shared && response.status!==410 && response.status!==409);
   }
   function canBehind() {
     return !!(mirror?.hasFrame && mirror.supportsBehind && !mirror.stateFailures &&
@@ -229,19 +230,21 @@ window.callLink = (() => {
       retryFrame(session);
     }
   }
-  async function watch({status,frame,ended,area='',detect=false,quick=false,remember=()=>{}}) {
+  async function watch({status,frame,ended,area='',detect=false,quick=false,device=false,follow=false,remember=()=>{}}) {
     if(mirror) return;
     if(!key || !current?.channel || current.mirror!==true) return ended(updateHint);
     if(detect && (detect!==true || area || current.mirrorDetect!==true)) return ended(detectHint);
     if(quick && (quick!==true || detect || current.mirrorQuick!==true)) return ended(quickHint);
     if(typeof createImageBitmap!=='function') return ended('Update iCUE to enable video playback.');
-    const session=mirror={controller:new AbortController(),channel:current.channel.id,status,frame,ended,remember,detect,quick};
+    const session=mirror={controller:new AbortController(),channel:current.channel.id,status,frame,ended,remember,detect,quick,device};
     try {
       const id=Array.from(crypto.getRandomValues(new Uint8Array(16)),n=>n.toString(16).padStart(2,'0')).join('');
       session.headers={'X-Voice-Key':key,'X-Mirror-Id':id};
       // Pre-0.3 companions used /watch for a different action. Never send a
       // start request based only on a cached flag or an audio-command response.
-      const fresh=await hit('state');
+      // Automatic follows are already inside a successful state poll. They
+      // must never fall back to /watch if the source disappears meanwhile.
+      const fresh=follow?current:await hit('state');
       if(mirror!==session) return;
       if(!fresh.connected || fresh.channel?.id!==session.channel) return stopMirror('The active call changed.');
       if(fresh.mirror!==true) return stopMirror(updateHint);
@@ -249,6 +252,15 @@ window.callLink = (() => {
       if(quick && (current?.mirrorQuick!==true || fresh.mirrorQuick!==true)) return stopMirror(quickHint);
       session.waitForFrame=current?.mirrorQuick===true && fresh.mirrorQuick===true;
       session.supportsBehind=current?.mirrorBehind===true && fresh.mirrorBehind===true;
+      session.shared=device && current?.mirrorPages && fresh.mirrorPages && validId(session.channel);
+      if(follow || (session.shared && fresh.mirrorActive)) {
+        if(!session.shared || !fresh.mirrorActive) return stopMirror();
+        session.started=true;
+        const response=await mirrorFetch(session,'watch/follow',2200);
+        if(mirror!==session) return;
+        if(response.status!==200) return stopMirror();
+        return nextFrame(session);
+      }
       session.supportsAreas=quick || (!detect && current?.mirrorArea===true && fresh.mirrorArea===true);
       if(area && (!session.supportsAreas || !validArea(area))) {
         return stopMirror('Saved areas need Discord Voice 0.4.0 or later. Choose a window manually.');
@@ -265,20 +277,20 @@ window.callLink = (() => {
       status(detect || quick || area?'matching':'choosing');
       nextFrame(session);
     } catch {
-      if(mirror===session) stopMirror(detect || quick?'Couldn’t find a playing stream. Check Discord Voice on this PC.':'Couldn’t open the window picker. Check Discord Voice on this PC.');
+      if(mirror===session) stopMirror(follow?'':detect || quick?'Couldn’t find a playing stream. Check Discord Voice on this PC.':'Couldn’t open the window picker. Check Discord Voice on this PC.');
     }
   }
   function stop() {
     stopMirror();
     cancelPair();
     ++generation;
-    key=''; clearTimeout(timer); busy=false; current=null; latest=''; emit=null; servers=[];
+    key=''; clearTimeout(timer); busy=false; current=null; latest=''; emit=null; servers=[]; onFollow=null;onPreferences=null;
   }
   function setServers(ids) {
     const selected=Array.isArray(ids)?[...new Set(ids.filter(validId))].slice(0,8):[];
     if(selected.join()===servers.join()) return;
     servers=selected;
-    if(!key || busy || current?.channel) return;
+    if(!key || busy || !current?.connected || current.channel) return;
     // Ignore a late reply for the old selection, even when both are empty.
     clearTimeout(timer); latest=''; poll();
   }
@@ -327,6 +339,22 @@ window.callLink = (() => {
     const json=JSON.stringify(data);
     if(latest!==json) {latest=json;current=data;onChange(data);}
   }
+  async function preferences(edit) {
+    if(!key) throw new Error('Not paired');
+    const headers={'X-Voice-Key':key};
+    if(edit) headers['Content-Type']='application/json';
+    const response=await fetch(endpoint+'preferences',{
+      method:edit?'POST':'GET',headers,body:edit?JSON.stringify(edit):undefined,
+      credentials:'omit',cache:'no-store',redirect:'error',referrerPolicy:'no-referrer',
+      keepalive:!!edit,signal:AbortSignal.timeout(3500)
+    });
+    if(!response.ok) throw new Error('Preferences unavailable');
+    const result=await response.json();
+    if(!/^[0-9a-f]{32}$/.test(result?.revision) || !result.values || typeof result.values!=='object') {
+      throw new Error('Invalid preferences');
+    }
+    return result;
+  }
   async function hit(path,feedRequested=false) {
     const headers={'X-Voice-Key':key};
     if(feedRequested) headers['X-Voice-Servers']=servers.join()||'none';
@@ -340,6 +368,7 @@ window.callLink = (() => {
     data.pageSwipes=path==='state'?json.pageSwipes===true:current?.pageSwipes===true;
     data.swipeDirections=path==='state'?json.swipeDirections===true:current?.swipeDirections===true;
     if(data.connected) {
+      if(path==='state' && /^[0-9a-f]{32}$/.test(json.preferencesRevision)) data.preferencesRevision=json.preferencesRevision;
       data.canSelectVoice=path==='state'?json.canSelectVoice===true:current?.canSelectVoice===true;
       if(data.canSelectVoice && !data.channel) {
         data.feed=feedRequested || json.feed ? cleanFeed(json.feed) : {status:'loading',guilds:[],rooms:[]};
@@ -349,6 +378,8 @@ window.callLink = (() => {
       data.mirrorDetect=data.mirror && (path==='state'?json.mirrorDetect===true:current?.mirrorDetect===true);
       data.mirrorBehind=data.mirror && (path==='state'?json.mirrorBehind===true:current?.mirrorBehind===true);
       data.mirrorQuick=data.mirror && (path==='state'?json.mirrorQuick===true:current?.mirrorQuick===true);
+      data.mirrorPages=data.mirror && (path==='state'?json.mirrorPages===true:current?.mirrorPages===true);
+      data.mirrorActive=data.mirrorPages && (path==='state'?json.mirrorActive===true:current?.mirrorActive===true);
     }
     return data;
   }
@@ -359,8 +390,18 @@ window.callLink = (() => {
     // with a regular state request before sending a selection.
     const feedRequested=current?.canSelectVoice===true && !current.channel;
     try {
-      const data=await hit('state',feedRequested);
-      if(id===generation && emit===ticket) publish(data);
+      const {preferencesRevision,...data}=await hit('state',feedRequested);
+      if(id!==generation || emit!==ticket) return;
+      // Load the profile before the first roster or server request. A stale
+      // local favorite must not appear briefly while a page is reopening.
+      if(data.connected) {
+        const loading=onPreferences?.(preferencesRevision);
+        if(!current?.connected && loading) await loading;
+      }
+      if(id===generation && emit===ticket) {
+        publish(data);
+        if(!mirror && data.mirrorActive) onFollow?.();
+      }
     } catch {
       if(id===generation && emit===ticket) {
         if(mirror?.started && (mirror.stateFailures || 0)<2) {
@@ -374,9 +415,9 @@ window.callLink = (() => {
       if(id===generation && emit===ticket) timer=setTimeout(poll,discover?0:mirror?.stateFailures?350:current?.connected?800:4000);
     }
   }
-  function start(value,callback) {
+  function start(value,callback,follow,syncPreferences) {
     const selection=key?[]:servers;
-    stop();servers=selection;onChange=callback;
+    stop();servers=selection;onChange=callback;onFollow=follow;onPreferences=syncPreferences;
     if(!valid(value)) return publish({connected:false,message:'Check the 20-character key shown in the companion.'});
     key=value;poll();
   }
@@ -427,6 +468,7 @@ window.callLink = (() => {
     } catch { /* Never repeat a page change if the reply was lost. */ }
     if(id===generation) return 'Couldn’t turn the page. Check iCUE and Discord Voice.';
   }
-  return Object.freeze({start,stop,send,setServers,join:id=>selectVoice('join',id),leave:id=>selectVoice('leave',id),
-    turnPage,valid,pair,cancelPair,watch,stopMirror,validArea,canBehind,behind});
+  return Object.freeze({start,stop,send,setServers,preferences,join:id=>selectVoice('join',id),leave:id=>selectVoice('leave',id),
+    turnPage,valid,pair,cancelPair,watch,stopMirror:()=>stopMirror('',true),detachMirror:()=>stopMirror(),
+    isDeviceMirror:()=>!!mirror?.device,validArea,canBehind,behind});
 })();

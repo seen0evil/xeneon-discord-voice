@@ -1,5 +1,5 @@
-// Personal voice activity only. Roster data stays in memory. Preferences are
-// Discord IDs in this widget's existing local storage record.
+// Personal voice activity only. Roster data stays in memory. Preferences
+// contain Discord IDs only and can change while this page stays open.
 (() => {
   'use strict';
   const $=id=>document.getElementById(id);
@@ -11,13 +11,16 @@
     const all=$('allChannels'), starred=$('starredChannels'), servers=$('feedServers');
     let preferred=[], stars=new Set(), onlyStars=false, expanded='', current=null, pending=null;
     starred.insertAdjacentHTML('afterbegin',starIcon);
-    function connect() {
+    function refresh() {
       const saved=read();
       const ids=value=>Array.isArray(value)?[...new Set(value.filter(validId))]:[];
       preferred=ids(saved.preferredServers).slice(0,maxServers);
       stars=new Set(ids(saved.starredPeople));
-      expanded='';onlyStars=false;list.scrollTop=0;
       link.setServers(preferred);
+    }
+    function connect() {
+      expanded='';onlyStars=false;list.scrollTop=0;
+      refresh();
     }
     function filter(on) {
       onlyStars=on;expanded='';list.scrollTop=0;
@@ -89,7 +92,7 @@
       button.onclick=()=>{
         if(stars.has(user.id)) stars.delete(user.id);
         else stars.add(user.id);
-        save({starredPeople:[...stars]});
+        save({starredPeople:[...stars]},{starredPeople:{id:user.id,starred:stars.has(user.id)}});
         button.setAttribute('aria-pressed',String(stars.has(user.id)));
         if(!feed.hidden)draw();
       };
@@ -229,6 +232,6 @@
       }
       return idle;
     }
-    return {connect,render,star};
+    return {connect,refresh,render,star};
   };
 })();
