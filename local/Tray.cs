@@ -17,8 +17,8 @@ using System.Reflection;
 
 [assembly: AssemblyTitle("Discord Voice for XENEON EDGE")]
 [assembly: AssemblyDescription("Personal call companion")]
-[assembly: AssemblyVersion("0.8.0.0")]
-[assembly: AssemblyFileVersion("0.8.0.0")]
+[assembly: AssemblyVersion("0.8.2.0")]
+[assembly: AssemblyFileVersion("0.8.2.0")]
 
 sealed class Setup {
     public string clientId {get;set;}

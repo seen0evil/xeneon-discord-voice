@@ -46,7 +46,7 @@
     const stock=art.getAttribute('src');
     const builtin={src:stock,tag:'original'};
     let scope,selection,nativeImage,chosen=builtin,applied=settings(null,builtin.tag);
-    let editor=null,revision=0,failed=false,invalidPath=false;
+    let editor=null,revision=0,failed=false,invalidPath=false,refreshPending=false;
     const target=s=>s.full?panel:banner;
     const viewKey=s=>s.full?'fullView':'panelView';
     const current=()=>editor?.state||applied;
@@ -138,7 +138,8 @@
       old.detach();
       $('appearanceEditor').remove();
       if(old.image!==chosen)release(old.image);
-      paint();
+      if(refreshPending) refresh();
+      else paint();
     }
     function sync(id,media) {
       const src=selectedPath(media?.pathToAsset);
@@ -153,10 +154,16 @@
       nativeImage={src,tag,transform};
       failed=invalidPath=invalid;
       release(chosen);
+      refresh();
+    }
+    function refresh() {
+      // A change on another page must not discard an unfinished crop here.
+      refreshPending=!!editor;
+      if(editor || !nativeImage) return;
       const saved=read().appearance;
       // Set the selection before decoding, so opening or cancelling the
       // editor during a load keeps the image and its saved crop together.
-      chosen=src && saved?.originalFor!==tag?nativeImage:builtin;
+      chosen=selection && !failed && saved?.originalFor!==nativeImage.tag?nativeImage:builtin;
       applied=settings(saved,chosen.tag);
       paint();
     }
@@ -235,6 +242,6 @@
       };
       paint();
     }
-    return {sync,open,cancel};
+    return {sync,refresh,open,cancel};
   };
 })();

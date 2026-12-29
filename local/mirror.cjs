@@ -30,10 +30,15 @@ const validId = id => typeof id === 'string' && /^[0-9a-f]{32}$/.test(id);
 // only a bounded, canonical, opaque Windows-protected blob. No geometry or HWND.
 const validArea = s => typeof s === 'string' && s.length > 0 && s.length <= 2048 &&
   /^[A-Za-z0-9+/]+={0,2}$/.test(s) && Buffer.from(s,'base64').toString('base64') === s;
-const matches = (id, entry) => !!entry && timingSafeEqual(Buffer.from(id,'hex'), entry.id);
+function viewer(session, id) {
+  if (!session) return;
+  const bytes = Buffer.from(id,'hex');
+  return session.views.find(v => timingSafeEqual(bytes, v.id));
+}
+const idleMs = 10000;
 
-// One owner, one source and at most one undelivered frame. Early picker
-// previews never enter this process. A newly approved window gets a new ID.
+// One source and one latest frame. EDGE pages can overlap during a swipe.
+// Each has a private cursor and ID, never a copy of another page's credentials.
 function createMirror({key, time, emit, openMirror = launchMirror}) {
   let active = null, last = null, remote = [];
   // The pop-out doesn't identify its broadcaster. Only arm after a live
@@ -78,10 +83,10 @@ function createMirror({key, time, emit, openMirror = launchMirror}) {
     if (!m || m !== active) return;
     active = null;
     settle(m,false);
-    last = {id:m.id, reason:reasons.get(reason) || reasons.get('failed')};
+    last = {views:m.views, reason:reasons.get(reason) || reasons.get('failed')};
     m.frame = null;
     m.approval = null;
-    m.pull?.();
+    for (const view of m.views) view.pull?.();
     m.pending = '';
     time.cancel(m.idle);
     time.cancel(m.deadline);
@@ -100,7 +105,7 @@ function createMirror({key, time, emit, openMirror = launchMirror}) {
   }
   function touch(m) {
     time.cancel(m.idle);
-    m.idle = time.after(() => end(m,'timeout'), 10000);
+    m.idle = time.after(() => end(m,'timeout'), idleMs);
   }
   function update(m, state) {
     if (m.state === state) return;
@@ -133,11 +138,15 @@ function createMirror({key, time, emit, openMirror = launchMirror}) {
     if (bytes.length < 4 || bytes.readUInt16BE(0) !== 0xffd8 ||
         bytes.readUInt16BE(bytes.length-2) !== 0xffd9) return end(m,'failed');
     m.frame = bytes;
+    ++m.sequence;
     update(m,'live');
   }
-  function start(id, channelId, area, mode, reply) {
+  function newView(id) {
+    return {id:Buffer.from(id,'hex'), seen:0, accessed:time.now()};
+  }
+  function start(id, channelId, area, mode, shared, reply) {
     if (active) return reply(409,{error:'Stop the current preview first.'});
-    if (matches(id,last)) return reply(409,{error:'Please start a new preview.'});
+    if (viewer(last,id)) return reply(409,{error:'Please start a new preview.'});
     const useArea = area !== undefined;
     const detect = mode === 'detect';
     const quick = mode === 'quick';
@@ -150,7 +159,8 @@ function createMirror({key, time, emit, openMirror = launchMirror}) {
     let child;
     try { child = openMirror(useArea,detect,quick); }
     catch { return reply(503,{error:reasons.get('missing')}); }
-    const m = active = {id:Buffer.from(id, 'hex'),child,channelId,useArea,detect,quick,frame:null,pending:''};
+    const owner = newView(id);
+    const m = active = {owner,views:[owner],shared,child,channelId,useArea,detect,quick,frame:null,sequence:0,pending:''};
     child.once('error', () => end(m,'missing'));
     child.once('close', () => {m.closed=true;time.cancel(m.shutdown);end(m,'closed');});
     child.stdout.on('error', () => end(m,'failed'));
@@ -166,7 +176,9 @@ function createMirror({key, time, emit, openMirror = launchMirror}) {
         m.pending = m.pending.slice(i+1);
         line(m,s);
       }
-      if(m.frame || m.state!=='live')m.pull?.();
+      for (const view of m.views) {
+        if (view.seen!==m.sequence || m.state!=='live') view.pull?.();
+      }
     });
     touch(m);
     m.deadline = time.after(() => end(m,detect?'notfound':'timeout'),detect?15000:180000);
@@ -185,46 +197,64 @@ function createMirror({key, time, emit, openMirror = launchMirror}) {
     if (req.method !== (req.url === '/frame' ? 'GET' : 'POST')) return reply(405,{error:'Method not allowed.'});
     if (req.url === '/watch' && !channelId) return reply(409,{error:'Join a Discord voice channel first.'});
     if (!validId(id)) return reply(403,{error:'Update the Discord Voice widget and companion.'});
-    if (req.url === '/watch') return start(id,channelId,req.headers['x-mirror-area'],req.headers['x-mirror-mode'],reply);
+    const pages = req.headers['x-mirror-pages'];
+    if (pages !== undefined && (!channelId || pages !== channelId)) return reply(409,{error:'The active call changed.'});
+    if (req.url === '/watch') return start(id,channelId,req.headers['x-mirror-area'],req.headers['x-mirror-mode'],pages !== undefined,reply);
     const m = active;
-    if (!matches(id,m)) return reply(410,{error:matches(id,last) ? last.reason : reasons.get('stopped')});
+    if (req.url === '/watch/follow') {
+      // Attach only to a shared capture in the same call. Following cannot
+      // launch a picker, change the source, or extend the idle timer.
+      if (!m?.shared || pages!==m.channelId) return reply(410,{error:reasons.get('stopped')});
+      if (viewer(m,id) || viewer(last,id)) return reply(409,{error:'Please use a fresh view ID.'});
+      // Unloaded pages may disappear without notice. Reclaim their slots
+      // on demand and bound the number of pending reads per capture.
+      const cutoff=time.now()-idleMs;
+      m.views=m.views.filter(v=>v.pull || v.accessed>cutoff);
+      if (m.views.length>=16) return reply(429,{error:'Too many active views.'});
+      m.views.push(newView(id));
+      return reply(200,{status:'following'});
+    }
+    const view = viewer(m,id);
+    if (!view) return reply(410,{error:viewer(last,id) ? last.reason : reasons.get('stopped')});
     if (req.url === '/watch/behind') return behind(m,reply);
     if (req.url === '/watch/stop') {
       end(m,'stopped');
       return reply(200,{status:'stopped'});
     }
+    view.accessed=time.now();
     touch(m);
     // The decoder consumes only one frame at a time. If this poll arrives
     // just ahead of capture, wait for the next image instead of skipping a
-    // display interval. At most one pending response exists per session.
-    if(req.headers['x-mirror-wait']==='1' && m.delivered && !m.frame && m.state==='live' && !m.pull) {
+    // display interval. At most one pending response exists per view.
+    if(req.headers['x-mirror-wait']==='1' && m.delivered && view.seen===m.sequence && m.state==='live' && !view.pull) {
       const closed=()=>finish(true);
       const finish=(aborted=false)=>{
-        if(m.pull!==finish)return;
-        m.pull=null;
+        if(view.pull!==finish)return;
+        view.pull=null;
         time.cancel(timer);
         res.off('close',closed);
         if(aborted || res.destroyed || res.writableEnded)return;
         if(active!==m)return reply(410,{error:last?.reason || reasons.get('stopped')});
-        return deliver(m,res,reply);
+        return deliver(m,view,res,reply);
       };
       const timer=time.after(finish,45);
-      m.pull=finish;
+      view.pull=finish;
       res.once('close',closed);
       return;
     }
-    return deliver(m,res,reply);
+    return deliver(m,view,res,reply);
   }
-  function deliver(m,res,reply) {
+  function deliver(m,view,res,reply) {
     res.setHeader('X-Mirror-State',m.state);
-    if (!m.frame) return reply(204);
+    if (!m.frame || view.seen===m.sequence) return reply(204);
     const frame = m.frame;
-    m.frame = null;
+    view.seen=m.sequence;
+    if (!m.shared) m.frame = null;
     if (!m.delivered) {
       m.delivered = true;
       checkStreams(m);
     }
-    if (m.approval) {
+    if (m.approval && view===m.owner) {
       res.setHeader('X-Mirror-Area',m.approval);
       m.approval = null;
     }
@@ -233,6 +263,7 @@ function createMirror({key, time, emit, openMirror = launchMirror}) {
   }
   return {
     request,
+    get shared() { return active?.shared === true; },
     sync(channelId, users) {
       remote = Array.isArray(users) ? users.filter(u => !u.self).map(({id,stream,streamKnown}) => ({id,stream,streamKnown})) : [];
       if (active && channelId !== active.channelId) end(active,'left');

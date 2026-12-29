@@ -3,7 +3,7 @@
   "id": "local.lawrence.discordvoice",
   "name": "Discord Voice",
   "description": "See occupied voice channels on your preferred servers, join a call and watch a stream. Live controls require the Windows companion.",
-  "version": "0.8.0",
+  "version": "0.8.2",
   "min_app_version": "5.54",
   "min_framework_version": "1.10.0",
   "preview_icon": "assets/icon.svg",

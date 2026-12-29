@@ -101,7 +101,8 @@ test('preflight, origin, host, pairing, method and exact routes', async t => {
   assert.match(pre.headers['access-control-allow-headers'], /X-Mirror-Area/i);
   assert.match(pre.headers['access-control-allow-headers'], /X-Mirror-Mode/i);
   assert.match(pre.headers['access-control-allow-headers'], /X-Mirror-Wait/i);
-  for (const route of ['/state','/join','/leave','/mute','/deafen','/call','/share','/watch','/watch/stop','/watch/behind','/frame','/page/previous','/page/next','/swipe/right','/swipe/left']) {
+  assert.match(pre.headers['access-control-allow-headers'], /X-Mirror-Pages/i);
+  for (const route of ['/state','/join','/leave','/mute','/deafen','/call','/share','/watch','/watch/follow','/watch/stop','/watch/behind','/frame','/page/previous','/page/next','/swipe/right','/swipe/left']) {
     const method = route === '/state' || route === '/frame' ? 'GET' : 'POST';
     const a = await send(route, method, { Cookie: 'key=' + key });
     assert.equal(a.code, 401);
@@ -116,6 +117,33 @@ test('preflight, origin, host, pairing, method and exact routes', async t => {
 
 const guildId='123456789012345678', otherGuild='223456789012345678', roomId='323456789012345678';
 const userId='423456789012345678';
+test('preferences require a local pairing, accept bounded JSON edits and expose only a revision on state',async t=>{
+  const {send}=await fake(t);
+  const headers={'X-Voice-Key':key,Origin:'null','Content-Type':'application/json'};
+  const remote={...headers,Origin:'https://example.invalid'};
+  const edit=JSON.stringify({starredPeople:{id:userId,starred:true}});
+  for(const method of ['GET','POST']) {
+    assert.equal((await send('/preferences',method,{})).code,401);
+    assert.equal((await send('/preferences',method,remote,method==='POST'?edit:undefined)).code,403);
+  }
+  assert.equal((await send('/state','GET',remote)).body.preferencesRevision,undefined);
+  assert.equal((await send('/preferences','PUT',headers)).code,405);
+  assert.equal((await send('/preferences','POST',{'X-Voice-Key':key},edit)).code,415);
+  assert.equal((await send('/preferences','POST',headers,' '.repeat(65537))).code,413);
+  assert.equal((await send('/preferences','POST',headers,'{bad')).code,400);
+  assert.equal((await send('/preferences','POST',headers,JSON.stringify({pairedKey:key}))).code,400);
+  const initial=(await send('/preferences')).body;
+  assert.deepEqual(initial.values,{});
+  assert.equal(initial.revision,(await send('/state')).body.preferencesRevision);
+  const result=await send('/preferences','POST',headers,edit);
+  assert.equal(result.code,200);
+  assert.notEqual(result.body.revision,initial.revision);
+  assert.deepEqual(result.body.values,{starredPeople:[userId]});
+  assert.deepEqual((await send('/preferences')).body,result.body);
+  const state=(await send('/state')).body;
+  assert.equal(state.preferencesRevision,result.body.revision);
+  assert.ok(!JSON.stringify(state).includes(userId));
+});
 const selectedHeaders={'X-Voice-Key':key,'X-Voice-Servers':guildId,Origin:'null'};
 const joinHeaders={...selectedHeaders,'X-Voice-Channel':roomId};
 const leaveHeaders={'X-Voice-Key':key,'X-Voice-Channel':roomId};
@@ -618,6 +646,100 @@ test('Watch needs a paired, local, unique owner and an active call',async t=>{
   assert.equal((await a.watch()).code,409);
   a.events.onUpdate({...a.state,channel:null});
   assert.equal((await a.watch(other)).code,409);
+  assert.equal(a.opened.length,1);
+});
+const pageHeaders=(id,channel='1')=>({...mirrorHeaders(id),'X-Mirror-Pages':channel});
+test('following needs a local, shared preview in this call and never starts a capture',async t=>{
+  const a=await captureTest(t);
+  const follow=headers=>a.send('/watch/follow','POST',headers);
+  assert.equal((await a.send('/state')).body.mirrorPages,true);
+  assert.equal((await follow(pageHeaders(other))).code,410);
+  assert.equal((await a.send('/watch','POST',pageHeaders(first,'wrong'))).code,409);
+  assert.equal(a.opened.length,0);
+  await a.watch();
+  assert.equal((await a.send('/state')).body.mirrorActive,false);
+  assert.equal((await follow(pageHeaders(other))).code,410);
+  await a.stop();
+  const owner='c'.repeat(32);
+  assert.equal((await a.send('/watch','POST',pageHeaders(owner))).code,200);
+  const state=(await a.send('/state')).body;
+  assert.equal(state.mirrorActive,true);
+  assert.ok(!JSON.stringify(state).includes(owner));
+  const remote={...pageHeaders(other),Origin:'https://example.invalid'};
+  assert.equal((await a.send('/state','GET',remote)).body.mirrorActive,undefined);
+  assert.equal((await follow(remote)).code,403);
+  assert.equal((await follow(mirrorHeaders(other))).code,410);
+  assert.equal((await follow(pageHeaders(other,'wrong'))).code,409);
+  assert.equal((await follow(pageHeaders(owner))).code,409);
+  assert.equal((await a.frame(other)).code,410);
+  assert.equal((await follow(pageHeaders(other))).code,200);
+  a.events.onUpdate({...a.state,channel:{...a.state.channel,id:'2'}});
+  assert.equal((await a.frame(other)).code,410);
+  assert.equal((await a.send('/state')).body.mirrorActive,false);
+  assert.equal((await follow(pageHeaders(other))).code,409);
+  assert.equal(a.opened.length,2);
+});
+test('EDGE pages share one latest frame, separate waits and a single Stop, without sharing crop records',async t=>{
+  const a=await captureTest(t);
+  const saved=Buffer.from('private crop').toString('base64');
+  await a.send('/watch','POST',{...pageHeaders(first),'X-Mirror-Area':'new'});
+  const source=a.opened[0];
+  await a.send('/watch/follow','POST',pageHeaders(other));
+  source.stdout.write('AREA '+saved+'\n'+packet(1));
+  const firstRead=await a.frame(other);
+  assert.deepEqual(firstRead.body,frame(1));
+  assert.equal(firstRead.headers['x-mirror-area'],undefined);
+  const owner=await a.frame();
+  assert.deepEqual(owner.body,frame(1));
+  assert.equal(owner.headers['x-mirror-area'],saved);
+  assert.equal((await a.frame(other)).code,204);
+  assert.equal((await a.frame()).code,204);
+  const wait=id=>a.send('/frame','GET',{...mirrorHeaders(id),'X-Mirror-Wait':'1'});
+  const waiting=[];
+  for(const id of [first,other]) {
+    const arrived=once(a.bridge.server,'request');
+    waiting.push(wait(id));
+    await arrived;
+  }
+  source.stdout.write(packet(2)+packet(3));
+  for(const result of await Promise.all(waiting)) assert.deepEqual(result.body,frame(3));
+  source.stdout.write(packet(4)+'PAUSED\n');
+  for(const id of [first,other]) {
+    const paused=await a.frame(id);
+    assert.equal(paused.code,204);
+    assert.equal(paused.headers['x-mirror-state'],'paused');
+  }
+  assert.equal(a.opened.length,1);
+  assert.equal((await a.stop(other)).code,200);
+  assert.ok(source.stdin.writableEnded);
+  assert.equal((await a.frame()).code,410);
+  assert.equal((await a.frame(other)).code,410);
+  assert.equal((await a.send('/state')).body.mirrorActive,false);
+  const next='d'.repeat(32);
+  assert.equal((await a.send('/watch','POST',pageHeaders(next))).code,200);
+  assert.equal((await a.stop(first)).code,410);
+  assert.equal((await a.stop(other)).code,410);
+  assert.equal((await a.frame(next)).code,204);
+});
+test('a new EDGE page keeps the helper alive through frame requests only',async t=>{
+  const a=await captureTest(t);
+  await a.send('/watch','POST',pageHeaders(first));
+  const source=a.opened[0];
+  source.stdout.write(packet(1));
+  await a.frame();
+  await a.time.tick(9500);
+  await a.send('/watch/follow','POST',pageHeaders(other));
+  assert.deepEqual((await a.frame(other)).body,frame(1));
+  await a.time.tick(9000);
+  assert.equal(source.killed,false);
+  const next='c'.repeat(32);
+  assert.equal((await a.send('/watch/follow','POST',pageHeaders(next))).code,200);
+  assert.equal((await a.frame(first)).code,410);
+  assert.equal((await a.send('/state')).body.mirrorActive,true);
+  await a.time.tick(1000);
+  assert.equal(source.killed,true);
+  assert.match((await a.frame(other)).body.error,/inactivity/);
+  assert.equal((await a.send('/watch/follow','POST',pageHeaders(first))).code,410);
   assert.equal(a.opened.length,1);
 });
 test('consumes only the latest JPEG across pipe boundaries, clears immediately on pause',async t=>{

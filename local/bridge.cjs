@@ -1,11 +1,12 @@
 'use strict';
 
-// Node 22+, no dependencies. Only the Windows tray manages persistent settings.
+// Node 22+, no dependencies. The Windows tray manages pairing and startup.
 const crypto = require('node:crypto');
 const http = require('node:http');
 const path = require('node:path');
 const { spawn } = require('node:child_process');
 const { createMirror } = require('./mirror.cjs');
+const { createPreferences } = require('./preferences.cjs');
 
 const HOST = '127.0.0.1';
 const PORT = 48632;
@@ -142,7 +143,7 @@ function launch(filename, args) {
   });
 }
 
-// Keep server choices on the individual widget. Never put server or channel
+// Keep requests scoped to the explicit selection. Never put server or channel
 // IDs in a URL, and never interpret a missing selection as "all servers".
 function selectedServers(value) {
   if (value === 'none') return [];
@@ -195,13 +196,33 @@ function snapshot({ channel, mute, deaf }) {
   };
 }
 
-function createBridge({ key, clientId, connect, runHelper = launch, openMirror, log = () => {}, emit = () => {}, time = clock, silent = false, pageSwipes = false }) {
+// This is the only route with a request body. Accept a bounded JSON edit
+// only after checking the local origin and the pairing key.
+async function editPreferences(req, store, reply) {
+  if (req.method === 'GET') return reply(200,store.read());
+  if (req.method !== 'POST') return reply(405);
+  if (!/^application\/json(?:;\s*charset=utf-8)?$/i.test(req.headers['content-type'] || '')) return reply(415);
+  const size = Number(req.headers['content-length']);
+  if (!Number.isInteger(size) || size < 2 || req.headers['transfer-encoding'] !== undefined) return reply(400);
+  if (size > 65536) return reply(413);
+  let input;
+  try {
+    const chunks = [];
+    for await (const chunk of req) chunks.push(chunk);
+    input = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+  } catch { return reply(400); }
+  try { return reply(200,store.update(input)); }
+  catch (error) { return reply(error instanceof TypeError ? 400 : 503); }
+}
+
+function createBridge({ key, clientId, connect, runHelper = launch, openMirror, log = () => {}, emit = () => {}, time = clock, silent = false, pageSwipes = false, preferencesFile }) {
   if (typeof key !== 'string' || typeof clientId !== 'string' || !KEY.test(key) || !ID.test(clientId)) {
     throw new Error('Invalid local settings');
   }
   const pair = pairing(key, emit, time);
   const pages = pageNavigation(emit, time, pageSwipes);
   const mirror = createMirror({key, time, emit, openMirror});
+  const preferences = createPreferences({key, file:preferencesFile});
   const expected = Buffer.from(key, 'ascii');
   let state = offline('Open Discord and approve the voice connection.');
   let session, pending, closed = false, connecting = false, generation = 0, retryTimer;
@@ -247,8 +268,10 @@ function createBridge({ key, clientId, connect, runHelper = launch, openMirror, 
     } catch (e) { onError(e); }
   }
   const server = http.createServer({ requestTimeout: 8000, headersTimeout: 5000, maxHeaderSize: 8192 }, async (req, res) => {
-    req.resume();
+    const hasEdit = req.url === '/preferences' && req.method === 'POST';
+    if (!hasEdit) req.resume();
     const reply = (status, data) => {
+      if (hasEdit && !req.readableEnded) req.resume();
       res.statusCode = status;
       res.setHeader('Content-Type', 'application/json; charset=utf-8');
       res.end(data === undefined ? '' : JSON.stringify(data));
@@ -264,7 +287,7 @@ function createBridge({ key, clientId, connect, runHelper = launch, openMirror, 
     res.setHeader('Access-Control-Expose-Headers', 'X-Mirror-State, X-Mirror-Area');
     if (req.method === 'OPTIONS') {
       res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
-      res.setHeader('Access-Control-Allow-Headers', 'X-Voice-Key, X-Voice-Request, X-Voice-Servers, X-Voice-Channel, X-Mirror-Id, X-Mirror-Area, X-Mirror-Mode, X-Mirror-Wait, Content-Type');
+      res.setHeader('Access-Control-Allow-Headers', 'X-Voice-Key, X-Voice-Request, X-Voice-Servers, X-Voice-Channel, X-Mirror-Id, X-Mirror-Area, X-Mirror-Mode, X-Mirror-Wait, X-Mirror-Pages, Content-Type');
       res.setHeader('Access-Control-Allow-Private-Network', 'true');
       res.setHeader('Access-Control-Max-Age', '600');
       return reply(204);
@@ -275,7 +298,11 @@ function createBridge({ key, clientId, connect, runHelper = launch, openMirror, 
       return reply(401, offline('Check your pairing key.'));
     }
     const route = req.url;
-    if (route === '/watch' || route === '/watch/stop' || route === '/watch/behind' || route === '/frame') {
+    if (route === '/preferences') {
+      if (!localOrigin(req.headers.origin)) return reply(403);
+      return editPreferences(req,preferences,reply);
+    }
+    if (route === '/watch' || route === '/watch/follow' || route === '/watch/stop' || route === '/watch/behind' || route === '/frame') {
       if (!localOrigin(req.headers.origin)) return reply(403,{error:'Request denied.'});
       return mirror.request(req, res, reply, session && state.channel?.id);
     }
@@ -284,6 +311,11 @@ function createBridge({ key, clientId, connect, runHelper = launch, openMirror, 
       typeof session.join === 'function' && typeof session.leave === 'function';
     if (route === '/state' && req.method === 'GET') {
       const data = pages.enabled ? { ...state, pageSwipes: true, swipeDirections: true } : { ...state };
+      if (session && state.connected && localOrigin(req.headers.origin)) data.preferencesRevision = preferences.revision;
+      if (session && state.channel && localOrigin(req.headers.origin)) {
+        data.mirrorPages = true;
+        data.mirrorActive = mirror.shared;
+      }
       if (canSelect && localOrigin(req.headers.origin)) data.canSelectVoice = true;
       const filter = req.headers['x-voice-servers'];
       if (filter !== undefined) {
@@ -357,7 +389,7 @@ function createBridge({ key, clientId, connect, runHelper = launch, openMirror, 
 
 // UTF-8 JSON lines over inherited pipes. No credentials in arguments, logs,
 // environment variables, or on disk. Parent exit closes the pipe.
-function runTray({ input, output, finish, connect, port = PORT, busyDelay = 5000 }) {
+function runTray({ input, output, finish, connect, port = PORT, busyDelay = 5000, preferencesFile }) {
   let bridge, busyTimer, done = false, buffer = '';
   function emit(event) {
     if (!done && output.writable) output.write(JSON.stringify(event) + '\n');
@@ -378,7 +410,7 @@ function runTray({ input, output, finish, connect, port = PORT, busyDelay = 5000
     const msg = JSON.parse(text.replace(/^\uFEFF/, ''));
     if (!bridge) {
       const { clientId, key, silent, pageSwipes } = msg;
-      bridge = createBridge({ clientId, key, connect, emit, silent: silent === true, pageSwipes });
+      bridge = createBridge({ clientId, key, connect, emit, silent: silent === true, pageSwipes, preferencesFile });
       bridge.server.on('error', e => {
         if (done) return;
         if (e.code === 'EADDRINUSE') {
@@ -436,7 +468,8 @@ function main() {
     process.stdout.write('', () => process.exit(code));
     setTimeout(() => process.exit(code), 250).unref();
   }
-  runTray({ input: process.stdin, output: process.stdout, connect, finish });
+  const preferencesFile = path.join(process.env.LOCALAPPDATA,'DiscordVoiceEdge','preferences.json');
+  runTray({ input: process.stdin, output: process.stdout, connect, finish, preferencesFile });
 }
 if (require.main === module) main();
 module.exports = { createBridge, runTray };
